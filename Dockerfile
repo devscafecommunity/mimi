@@ -1,6 +1,6 @@
 # Multi-stage build for Mimi Core service
 # Stage 1: Builder
-FROM rust:1.75-slim as builder
+FROM rust:1.100-slim-bookworm AS builder
 
 WORKDIR /build
 
@@ -12,14 +12,15 @@ RUN apt-get update && apt-get install -y \
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-RUN cargo build --release --package mimi-cli
+RUN cargo build --release --locked --package mimi-cli
 
 # Stage 2: Runtime
-FROM debian:bookworm-slim as runtime
+FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update && apt-get install -y \
     ca-certificates \
     curl \
+    libssl3 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -7,7 +7,6 @@
 .env.local
 
 target/
-Cargo.lock
 
 .vscode
 .idea
