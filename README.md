@@ -4,7 +4,7 @@
 
 # 🤖 MiMi: Multimodal Instruction Master Interface
 
-**MiMi** (Modular Integrated Memory Instance) é um sistema operacional cognitivo de alto desempenho projetado para ser um agente autônomo, expansível e hiper-eficiente. Construída sobre uma espinha dorsal híbrida de **Rust** e **C++**, a MiMi utiliza uma arquitetura de microagentes especializados que se comunicam via Message Bus, garantindo latência mínima e segurança máxima.
+**MiMi** (Modular Integrated Memory Instance) é um sistema cognitivo de alto desempenho projetado para ser um agente autônomo, expansível e hiper-eficiente. Construída sobre uma espinha dorsal híbrida de **Rust** e **C++**, a MiMi utiliza uma arquitetura de microagentes especializados que se comunicam via Message Bus, garantindo latência mínima e segurança máxima.
 
 Ao contrário de agentes convencionais, a MiMi não apenas executa tarefas; ela **evolui**, criando suas próprias ferramentas (Skills) e gerenciando uma memória de longo prazo baseada em grafos térmicos.
 
