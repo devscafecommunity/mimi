@@ -50,14 +50,11 @@ impl TokenService {
                     return Err(AuthError::TokenExpired);
                 }
 
-                let mut roles = std::collections::HashSet::new();
-                for role_str in claims.roles {
-                    if let Some(role) = Role::from_str(&role_str) {
-                        roles.insert(role);
-                    } else {
-                        return Err(AuthError::RoleNotFound(role_str));
-                    }
-                }
+                let roles = claims
+                    .roles
+                    .iter()
+                    .map(|role| role.parse::<Role>())
+                    .collect::<Result<_, _>>()?;
 
                 Ok(Identity {
                     user_id: claims.sub,

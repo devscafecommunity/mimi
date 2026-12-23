@@ -1,3 +1,4 @@
+use super::AuthError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -26,13 +27,17 @@ impl Role {
             Role::Guest => "guest",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Option<Self> {
+impl std::str::FromStr for Role {
+    type Err = AuthError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "admin" => Some(Role::Admin),
-            "user" => Some(Role::User),
-            "guest" => Some(Role::Guest),
-            _ => None,
+            "admin" => Ok(Role::Admin),
+            "user" => Ok(Role::User),
+            "guest" => Ok(Role::Guest),
+            unknown => Err(AuthError::RoleNotFound(unknown.to_string())),
         }
     }
 }
