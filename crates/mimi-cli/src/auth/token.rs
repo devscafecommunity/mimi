@@ -118,6 +118,31 @@ mod tests {
     }
 
     #[test]
+    fn test_token_with_unknown_role_is_rejected() {
+        let now = Utc::now().timestamp();
+        let claims = TokenClaims {
+            sub: "user1".to_string(),
+            username: "testuser".to_string(),
+            roles: vec!["user".to_string(), "root".to_string()],
+            iat: now,
+            exp: now + 3600,
+        };
+        let token = encode(
+            &Header::default(),
+            &claims,
+            &EncodingKey::from_secret(b"secret"),
+        )
+        .unwrap();
+
+        let result = TokenService::new("secret".to_string(), 3600).validate(&token);
+
+        assert!(
+            matches!(result, Err(AuthError::RoleNotFound(ref role)) if role == "root"),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn test_invalid_token() {
         let service = TokenService::new("secret".to_string(), 3600);
         let result = service.validate("invalid.token.here");
