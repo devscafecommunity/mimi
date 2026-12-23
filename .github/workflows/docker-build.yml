@@ -13,6 +13,20 @@ on:
       - 'Cargo.lock'
       - 'CMakeLists.txt'
       - '.github/workflows/docker-build.yml'
+  # Same paths as above: a pull request that touches the image or the stack is built and
+  # started before it is merged. Nothing is pushed for pull requests.
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - 'docker-compose.yml'
+      - 'docker/**'
+      - 'src/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'CMakeLists.txt'
+      - '.github/workflows/docker-build.yml'
   workflow_dispatch:
   schedule:
     # Build nightly at 2 AM UTC
@@ -75,22 +89,33 @@ jobs:
         uses: docker/setup-buildx-action@v3
       
       - name: Build images
-        run: docker-compose -f docker-compose.yml build
+        run: docker compose -f docker-compose.yml build
       
+      # --wait returns once every service is healthy and fails if one never gets there.
       - name: Start services
-        run: |
-          docker-compose -f docker-compose.yml up -d
-          sleep 10
+        run: docker compose -f docker-compose.yml up -d --wait --wait-timeout 300
       
       - name: Verify services are running
         run: |
-          docker-compose -f docker-compose.yml ps
-          docker-compose -f docker-compose.yml exec -T mimi sh -c 'echo "Mimi service running"'
+          docker compose -f docker-compose.yml ps
+          docker compose -f docker-compose.yml exec -T mimi-core /app/mimi --version
+      
+      # Without Neo4j the daemon falls back to memory and keeps running, so being up is
+      # not proof that it reached the database.
+      - name: Verify the daemon reached Neo4j
+        run: |
+          timeout 90 sh -c 'until docker compose -f docker-compose.yml logs mimi-core | grep -q "Pandora connected to Neo4j"; do sleep 2; done'
+      
+      # A daemon that ignores SIGTERM is killed after the grace period and exits with 137.
+      - name: Verify the daemon stops cleanly
+        run: |
+          docker compose -f docker-compose.yml stop mimi-core
+          test "$(docker inspect --format '{{.State.ExitCode}}' mimi-core)" = "0"
       
       - name: Collect logs
         if: always()
-        run: docker-compose -f docker-compose.yml logs
+        run: docker compose -f docker-compose.yml logs
       
       - name: Stop services
         if: always()
-        run: docker-compose -f docker-compose.yml down -v
+        run: docker compose -f docker-compose.yml down -v
