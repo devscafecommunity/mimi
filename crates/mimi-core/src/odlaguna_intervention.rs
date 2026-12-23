@@ -40,7 +40,8 @@ mod tests {
     use super::*;
     use crate::odlaguna::ExpiredTask;
 
-    #[tokio::test]
+    // Multi-thread runtime: a real Zenoh session (`zenoh-bus` feature) needs it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn audit_and_zenoh_hooks_run() {
         let pandora = PandoraClient::new().await.expect("pandora");
         let zenoh = ZenohBusAdapter::new().await.expect("zenoh");

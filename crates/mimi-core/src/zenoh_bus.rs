@@ -221,44 +221,35 @@ async fn open_zenoh_session(config: &ZenohConfig) -> Result<zenoh::Session> {
             .insert_json5("mode", &format!("\"{}\"", config.mode))
             .map_err(|e| anyhow::anyhow!("zenoh mode: {}", e))?;
     }
-    if !config.connect.is_empty() {
-        let endpoints: Vec<String> = config
-            .connect
-            .iter()
-            .map(|e| {
-                if e.contains("://") {
-                    e.clone()
-                } else {
-                    format!("tcp/{}", e)
-                }
-            })
-            .collect();
-        let json = serde_json::to_string(&endpoints).context("connect endpoints")?;
+    for (key, endpoints) in [
+        ("connect/endpoints", &config.connect),
+        ("listen/endpoints", &config.listen),
+    ] {
+        if endpoints.is_empty() {
+            continue;
+        }
+        let locators: Vec<String> = endpoints.iter().map(|e| zenoh_endpoint(e)).collect();
+        let json = serde_json::to_string(&locators).context("zenoh endpoints")?;
         zconfig
-            .insert_json5("connect/endpoints", &json)
-            .map_err(|e| anyhow::anyhow!("zenoh connect: {}", e))?;
-    }
-    if !config.listen.is_empty() {
-        let endpoints: Vec<String> = config
-            .listen
-            .iter()
-            .map(|e| {
-                if e.contains("://") {
-                    e.clone()
-                } else {
-                    format!("tcp/{}", e)
-                }
-            })
-            .collect();
-        let json = serde_json::to_string(&endpoints).context("listen endpoints")?;
-        zconfig
-            .insert_json5("listen/endpoints", &json)
-            .map_err(|e| anyhow::anyhow!("zenoh listen: {}", e))?;
+            .insert_json5(key, &json)
+            .map_err(|e| anyhow::anyhow!("zenoh {}: {}", key, e))?;
     }
 
     zenoh::open(zconfig)
         .await
         .map_err(|e| anyhow::anyhow!("zenoh open: {}", e))
+}
+
+/// Zenoh locators are written `<protocol>/<address>`. A bare `host:port` means TCP, and
+/// the URL spelling `tcp://host:port` is accepted too.
+#[cfg(any(feature = "zenoh-bus", test))]
+fn zenoh_endpoint(raw: &str) -> String {
+    let locator = raw.trim().replacen("://", "/", 1);
+    if locator.contains('/') {
+        locator
+    } else {
+        format!("tcp/{locator}")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,13 +272,16 @@ mod tests {
     use std::time::Duration;
     use tokio::time::timeout;
 
-    #[tokio::test]
+    // Multi-thread runtime throughout: a real Zenoh session (`zenoh-bus` feature) refuses
+    // to run on Tokio's current-thread scheduler.
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_create_zenoh_adapter() {
         let result = ZenohBusAdapter::new().await;
         assert!(result.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_subscribe_receives_task() {
         let adapter = ZenohBusAdapter::new()
             .await
@@ -302,7 +296,7 @@ mod tests {
         assert!(!matches!(received, Ok(Some(_))), "Unexpected task received");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_publish_state_change() {
         let adapter = ZenohBusAdapter::new()
             .await
@@ -319,11 +313,28 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_publish_task_timeout() {
         let adapter = ZenohBusAdapter::new().await.expect("adapter");
         let result = adapter.publish_task_timeout("task-42", Some("cid-9")).await;
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_zenoh_endpoint_normalization() {
+        let cases = [
+            ("127.0.0.1:7447", "tcp/127.0.0.1:7447"),
+            ("zenoh:7447", "tcp/zenoh:7447"),
+            ("[::1]:7447", "tcp/[::1]:7447"),
+            ("tcp/127.0.0.1:7447", "tcp/127.0.0.1:7447"),
+            ("udp/224.0.0.224:7446", "udp/224.0.0.224:7446"),
+            ("tcp://zenoh:7447", "tcp/zenoh:7447"),
+            (" tls/router.example:7447 ", "tls/router.example:7447"),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(zenoh_endpoint(raw), expected, "input {raw:?}");
+        }
     }
 
     #[test]
