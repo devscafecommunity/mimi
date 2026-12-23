@@ -1,8 +1,8 @@
 //! Zenoh message bus adapter (mock by default; real session with `zenoh-bus` feature).
 
-use anyhow::Result;
 #[cfg(feature = "zenoh-bus")]
 use anyhow::Context;
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -31,10 +31,20 @@ impl ZenohConfig {
     pub fn from_env() -> Self {
         let mode = std::env::var("ZENOH_MODE").unwrap_or_else(|_| "peer".to_string());
         let connect = std::env::var("ZENOH_CONNECT")
-            .map(|s| s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+            .map(|s| {
+                s.split(',')
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
         let listen = std::env::var("ZENOH_LISTEN")
-            .map(|s| s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+            .map(|s| {
+                s.split(',')
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
         Self {
             mode,
@@ -195,7 +205,10 @@ impl ZenohBusAdapter {
     pub async fn close(self) -> Result<()> {
         #[cfg(feature = "zenoh-bus")]
         if let Some(session) = self.session {
-            session.close().await.map_err(|e| anyhow::anyhow!("{}", e))?;
+            session
+                .close()
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
         }
         info!("Closing Zenoh session");
         Ok(())
@@ -319,9 +332,7 @@ mod tests {
     #[tokio::test]
     async fn test_publish_task_timeout() {
         let adapter = ZenohBusAdapter::new().await.expect("adapter");
-        let result = adapter
-            .publish_task_timeout("task-42", Some("cid-9"))
-            .await;
+        let result = adapter.publish_task_timeout("task-42", Some("cid-9")).await;
         assert!(result.is_ok());
     }
 

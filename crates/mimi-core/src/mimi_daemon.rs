@@ -9,7 +9,9 @@ use tracing::info;
 use crate::intervention_setup::{connect_zenoh_if_requested, start_daemon_odlaguna_supervisor};
 use crate::odlaguna_supervisor::odlaguna_supervisor_requested;
 use crate::pandora_client::PandoraClient;
-use crate::pandora_integration::{checkpoint_interval_from_env, flush_interval_from_env, PandoraFlushLoop};
+use crate::pandora_integration::{
+    checkpoint_interval_from_env, flush_interval_from_env, PandoraFlushLoop,
+};
 use crate::state_machine::StateManager;
 
 /// Run maintenance loops until SIGINT / SIGTERM.

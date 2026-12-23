@@ -1,4 +1,6 @@
-use ryzu_runtime::{RestartPolicy, ResourceLimits, SkillRunRequest, SkillRunResult, SkillRunStatus};
+use ryzu_runtime::{
+    ResourceLimits, RestartPolicy, SkillRunRequest, SkillRunResult, SkillRunStatus,
+};
 
 #[tokio::test]
 async fn restart_policy_retries_failed_runs() {

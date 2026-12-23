@@ -6,9 +6,7 @@
 
 use std::time::Duration;
 
-use mimi_core::{
-    odlaguna::OdlagunaWatchdog, run_bollard_skill_supervised, OdlagunaDeadlineError,
-};
+use mimi_core::{odlaguna::OdlagunaWatchdog, run_bollard_skill_supervised, OdlagunaDeadlineError};
 use ryzu_runtime::{ResourceLimits, SkillRunRequest, SkillRunStatus};
 
 fn enabled() -> bool {
@@ -42,8 +40,8 @@ async fn odlaguna_deadline_kills_slow_skill() {
         request,
         InterventionContext::default(),
     )
-        .await
-        .expect_err("should hit odlaguna deadline");
+    .await
+    .expect_err("should hit odlaguna deadline");
 
     assert!(matches!(err, OdlagunaDeadlineError::Timeout));
 }
@@ -72,8 +70,8 @@ async fn supervised_echo_succeeds() {
         request,
         InterventionContext::default(),
     )
-        .await
-        .expect("run");
+    .await
+    .expect("run");
 
     assert_eq!(result.status, SkillRunStatus::Completed);
 }

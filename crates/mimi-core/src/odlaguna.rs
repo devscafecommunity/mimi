@@ -82,10 +82,7 @@ impl OdlagunaWatchdog {
         container_id: Option<String>,
     ) {
         self.begin_monitoring();
-        let container_label = container_id
-            .as_deref()
-            .unwrap_or("-")
-            .to_string();
+        let container_label = container_id.as_deref().unwrap_or("-").to_string();
         self.tasks.insert(
             task_id.to_string(),
             TaskLease {

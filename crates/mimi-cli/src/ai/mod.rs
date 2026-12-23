@@ -3,9 +3,9 @@ pub mod adaptive_timeout;
 pub mod config;
 pub mod error;
 pub mod factory;
-pub mod guarded_invoke;
 pub mod gemini_adapter;
 pub mod gemini_client;
+pub mod guarded_invoke;
 pub mod health;
 pub mod health_checker;
 pub mod ollama_adapter;
@@ -15,8 +15,8 @@ pub mod performance_tracker;
 pub mod priority_config;
 pub mod prompt_templates;
 pub mod registry;
-pub mod runtime;
 pub mod retry_strategy;
+pub mod runtime;
 
 pub use adapter::{
     AdapterCapabilities, AdapterInitParams, AiAdapter, AiRequest, AiResponse, SharedAdapter,
@@ -25,13 +25,13 @@ pub use config::{AdapterConfig, AdapterFallbacks};
 pub use error::{AdapterError, AdapterResult};
 pub use factory::AdapterFactory;
 pub use gemini_adapter::GeminiAdapter;
+pub use guarded_invoke::invoke_ai_with_fallback;
 pub use health::AdapterHealth;
 pub use health_checker::HealthChecker;
 pub use ollama_adapter::OllamaAdapter;
 pub use performance_tracker::PerformanceTracker;
 pub use priority_config::AdapterPriority;
 pub use registry::AdapterRegistry;
-pub use guarded_invoke::invoke_ai_with_fallback;
 pub use runtime::{
     adapter_to_cli, invoke_prompt, invoke_prompt_with_context, resolve_adapter_config,
 };

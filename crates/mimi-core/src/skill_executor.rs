@@ -2,20 +2,20 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
 #[cfg(not(feature = "docker-kill"))]
 use anyhow::Context;
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use ryzu_runtime::{ResourceLimits, SkillRunRequest, SkillRunResult, SkillRunStatus};
 #[cfg(not(feature = "docker-kill"))]
 use ryzu_runtime::{MockSkillRuntime, SkillRuntime};
+use ryzu_runtime::{ResourceLimits, SkillRunRequest, SkillRunResult, SkillRunStatus};
 
 use crate::odlaguna::OdlagunaWatchdog;
 use crate::odlaguna_intervention::InterventionContext;
-use crate::skill_supervision::OdlagunaDeadlineError;
 #[cfg(not(feature = "docker-kill"))]
 use crate::skill_supervision::odlaguna_deadline;
+use crate::skill_supervision::OdlagunaDeadlineError;
 
 pub const DEFAULT_WORKER_IMAGE: &str = "mimi-worker:latest";
 
@@ -81,29 +81,19 @@ pub async fn run_isolated_skill_supervised(
     #[cfg(feature = "docker-kill")]
     {
         return crate::skill_supervision::run_bollard_skill_supervised(
-            watchdog,
-            task_id,
-            request,
-            ctx,
+            watchdog, task_id, request, ctx,
         )
         .await;
     }
 
     #[cfg(not(feature = "docker-kill"))]
     {
-        odlaguna_deadline(
-            watchdog,
-            task_id,
-            timeout,
-            None,
-            ctx,
-            || async {
-                MockSkillRuntime::new()
-                    .run(request)
-                    .await
-                    .context("mock skill run")
-            },
-        )
+        odlaguna_deadline(watchdog, task_id, timeout, None, ctx, || async {
+            MockSkillRuntime::new()
+                .run(request)
+                .await
+                .context("mock skill run")
+        })
         .await
     }
 }
@@ -111,13 +101,16 @@ pub async fn run_isolated_skill_supervised(
 pub fn skill_run_succeeded(result: &SkillRunResult) -> Result<()> {
     match result.status {
         SkillRunStatus::Completed => Ok(()),
-        SkillRunStatus::ResourceExceeded => {
-            Err(anyhow::anyhow!("isolated skill exceeded CPU/RAM limits (cgroup)"))
-        },
+        SkillRunStatus::ResourceExceeded => Err(anyhow::anyhow!(
+            "isolated skill exceeded CPU/RAM limits (cgroup)"
+        )),
         SkillRunStatus::HeartbeatLost => {
             Err(anyhow::anyhow!("isolated skill lost worker heartbeat"))
         },
-        other => Err(anyhow::anyhow!("isolated skill finished with status {:?}", other)),
+        other => Err(anyhow::anyhow!(
+            "isolated skill finished with status {:?}",
+            other
+        )),
     }
 }
 

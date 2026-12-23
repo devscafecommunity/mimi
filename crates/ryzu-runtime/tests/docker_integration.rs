@@ -31,7 +31,8 @@ mod docker_tests {
                 command: vec![
                     "sh".into(),
                     "-c".into(),
-                    "curl -sf --max-time 2 https://1.1.1.1 >/dev/null 2>&1; echo CURL_FAILED=$?".into(),
+                    "curl -sf --max-time 2 https://1.1.1.1 >/dev/null 2>&1; echo CURL_FAILED=$?"
+                        .into(),
                 ],
                 limits: ResourceLimits::skill_default(),
                 network_isolated: true,

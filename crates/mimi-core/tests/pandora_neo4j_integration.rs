@@ -5,11 +5,11 @@
 
 use std::time::{Duration, Instant};
 
+use mimi_core::state_machine::MimiState;
 use mimi_core::{
     checkpoint_mimi_state, restore_mimi_state, ContextRelation, MimiCheckpoint, Neo4jConfig,
     PandoraClient, StateManager,
 };
-use mimi_core::state_machine::MimiState;
 
 #[tokio::test]
 #[ignore = "requires running Neo4j at NEO4J_URI"]
@@ -51,7 +51,9 @@ async fn neo4j_bfs_from_system_bootstrap() {
         .expect("bfs");
 
     assert!(
-        expanded.iter().any(|n| n.id == "skill:echo" || n.id == "res:docs-quickstart"),
+        expanded
+            .iter()
+            .any(|n| n.id == "skill:echo" || n.id == "res:docs-quickstart"),
         "expected seed graph neighbors, got {:?}",
         expanded
     );
@@ -88,14 +90,20 @@ async fn acceptance_neo4j_touch_latency_under_50ms() {
 
     let id = format!("ctx:lat-{}", uuid::Uuid::new_v4());
     for _ in 0..3 {
-        client.touch_context(&id, Some("warmup")).await.expect("warmup");
+        client
+            .touch_context(&id, Some("warmup"))
+            .await
+            .expect("warmup");
     }
 
     let mut samples = Vec::new();
     for i in 0..10 {
         let tid = format!("{}-{}", id, i);
         let start = Instant::now();
-        client.touch_context(&tid, Some("latency")).await.expect("touch");
+        client
+            .touch_context(&tid, Some("latency"))
+            .await
+            .expect("touch");
         samples.push(start.elapsed());
     }
 

@@ -135,9 +135,7 @@ impl PandoraClient {
 
         let backend = match Graph::new(&config.uri, &config.username, &config.password).await {
             Ok(graph) => {
-                let ping = graph
-                    .run(Query::new("RETURN 1 AS ok".to_string()))
-                    .await;
+                let ping = graph.run(Query::new("RETURN 1 AS ok".to_string())).await;
                 if ping.is_ok() {
                     info!("Pandora connected to Neo4j at {}", config.uri);
                     PandoraBackend::Neo4j(graph)
@@ -152,8 +150,7 @@ impl PandoraClient {
             Err(err) => {
                 warn!(
                     "Pandora Neo4j unavailable at {} ({}); using in-memory heatmap only",
-                    config.uri,
-                    err
+                    config.uri, err
                 );
                 PandoraBackend::Mock
             },
@@ -268,15 +265,8 @@ impl PandoraClient {
         }
 
         if let PandoraBackend::Neo4j(graph) = &self.backend {
-            self.neo4j_upsert_context(
-                graph,
-                id,
-                label,
-                now_secs,
-                INITIAL_TEMPERATURE,
-                1,
-            )
-            .await?;
+            self.neo4j_upsert_context(graph, id, label, now_secs, INITIAL_TEMPERATURE, 1)
+                .await?;
         }
 
         self.l1_put_record(id, label, now_secs, INITIAL_TEMPERATURE, 1, String::new())
@@ -302,8 +292,7 @@ impl PandoraClient {
     pub async fn register_skill(&self, id: &str, name: &str, status: &str) -> Result<()> {
         if let PandoraBackend::Neo4j(graph) = &self.backend {
             let query = Query::new(
-                "MERGE (s:Skill {id: $id}) SET s.name = $name, s.status = $status"
-                    .to_string(),
+                "MERGE (s:Skill {id: $id}) SET s.name = $name, s.status = $status".to_string(),
             )
             .param("id", id)
             .param("name", name)
@@ -409,12 +398,13 @@ impl PandoraClient {
     }
 
     /// Hot nodes above `min_heat`, sorted by heat descending.
-    pub async fn get_hot_nodes(&self, min_heat: f64, limit: usize) -> Result<Vec<ContextHeatRecord>> {
+    pub async fn get_hot_nodes(
+        &self,
+        min_heat: f64,
+        limit: usize,
+    ) -> Result<Vec<ContextHeatRecord>> {
         let hot = self.hot_contexts(limit).await?;
-        Ok(hot
-            .into_iter()
-            .filter(|n| n.heat >= min_heat)
-            .collect())
+        Ok(hot.into_iter().filter(|n| n.heat >= min_heat).collect())
     }
 
     pub async fn get_by_temperature_range(
@@ -439,12 +429,18 @@ impl PandoraClient {
         limit: usize,
     ) -> Result<Vec<ContextNeighbor>> {
         if let PandoraBackend::Neo4j(graph) = &self.backend {
-            return self.neo4j_expand_context(graph, root_id, max_hops, limit).await;
+            return self
+                .neo4j_expand_context(graph, root_id, max_hops, limit)
+                .await;
         }
         Ok(vec![])
     }
 
-    pub async fn search_contexts(&self, needle: &str, limit: usize) -> Result<Vec<ContextHeatRecord>> {
+    pub async fn search_contexts(
+        &self,
+        needle: &str,
+        limit: usize,
+    ) -> Result<Vec<ContextHeatRecord>> {
         if let PandoraBackend::Neo4j(graph) = &self.backend {
             return self.neo4j_search_contexts(graph, needle, limit).await;
         }
@@ -535,7 +531,10 @@ impl PandoraClient {
     }
 
     /// Periodic Mimi orchestrator checkpoint (M2 T2.4 / acceptance).
-    pub async fn save_mimi_checkpoint(&self, state: &crate::state_machine::StateManager) -> Result<()> {
+    pub async fn save_mimi_checkpoint(
+        &self,
+        state: &crate::state_machine::StateManager,
+    ) -> Result<()> {
         let checkpoint = MimiCheckpoint {
             version: 1,
             state: format!("{:?}", state.current_state()),
@@ -616,9 +615,7 @@ impl PandoraClient {
 
         debug!(
             "Persisting critical state: {:?} at {} -> {}",
-            state,
-            timestamp,
-            node_id
+            state, timestamp, node_id
         );
 
         if let PandoraBackend::Neo4j(graph) = &self.backend {
@@ -648,9 +645,7 @@ impl PandoraClient {
     ) -> Result<Vec<StateHistoryRecord>> {
         debug!(
             "Querying state history: {} to {} filter={:?}",
-            from,
-            to,
-            state_filter
+            from, to, state_filter
         );
 
         if let PandoraBackend::Neo4j(graph) = &self.backend {
@@ -720,7 +715,9 @@ impl PandoraClient {
 
             if let Ok(mut rows) = graph.execute(query).await {
                 while let Ok(Some(row)) = rows.next().await {
-                    let action = row.get::<String>("action").unwrap_or_else(|_| "unknown".into());
+                    let action = row
+                        .get::<String>("action")
+                        .unwrap_or_else(|_| "unknown".into());
                     let frequency = row.get::<i64>("frequency").unwrap_or(0) as u32;
                     let last_at = row
                         .get::<chrono::DateTime<chrono::FixedOffset>>("last_at")
@@ -864,7 +861,11 @@ impl PandoraClient {
         Ok(())
     }
 
-    async fn neo4j_get_context(&self, graph: &Graph, id: &str) -> Result<Option<ContextHeatRecord>> {
+    async fn neo4j_get_context(
+        &self,
+        graph: &Graph,
+        id: &str,
+    ) -> Result<Option<ContextHeatRecord>> {
         let query = Query::new(
             "MATCH (c:Context {id: $id}) RETURN c.id AS id, c.label AS label, coalesce(c.heat, 0.0) AS heat, c.last_accessed AS last_accessed, coalesce(c.access_count, 0) AS access_count LIMIT 1"
                 .to_string(),
@@ -1072,9 +1073,7 @@ fn format_context_prompt(
         let label = node.label.as_deref().unwrap_or(&node.id);
         lines.push(format!(
             "- {} (heat={:.3}, accesses={})",
-            label,
-            node.heat,
-            node.access_count
+            label, node.heat, node.access_count
         ));
     }
 
@@ -1090,11 +1089,7 @@ fn format_context_prompt(
                 .unwrap_or_default();
             lines.push(format!(
                 "- [{} depth={}] {}{} (heat={:.3})",
-                n.kind,
-                n.depth,
-                n.label,
-                detail,
-                n.heat
+                n.kind, n.depth, n.label, detail, n.heat
             ));
         }
     }
@@ -1131,13 +1126,7 @@ fn merge_hot_contexts(
         .map(|r| {
             let age = now_secs.saturating_sub(r.last_accessed_secs);
             let heat = decayed_temperature(r.heat, DEFAULT_LAMBDA, age);
-            (
-                r.id.clone(),
-                ContextHeatRecord {
-                    heat,
-                    ..r
-                },
-            )
+            (r.id.clone(), ContextHeatRecord { heat, ..r })
         })
         .collect();
 
@@ -1157,7 +1146,11 @@ fn merge_hot_contexts(
     }
 
     let mut merged: Vec<ContextHeatRecord> = map.into_values().collect();
-    merged.sort_by(|a, b| b.heat.partial_cmp(&a.heat).unwrap_or(std::cmp::Ordering::Equal));
+    merged.sort_by(|a, b| {
+        b.heat
+            .partial_cmp(&a.heat)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     merged.truncate(limit);
     merged
 }
@@ -1187,12 +1180,7 @@ fn patterns_from_odlaguna_audit(
             .as_ref()
             .map(|c| vec!["docker".to_string(), c.clone()])
             .unwrap_or_default();
-        merge_failure_pattern(
-            &mut patterns,
-            record.action.clone(),
-            1,
-            record.recorded_at,
-        );
+        merge_failure_pattern(&mut patterns, record.action.clone(), 1, record.recorded_at);
         if let Some(last) = patterns.last_mut() {
             if !states.is_empty() && last.states_involved.is_empty() {
                 last.states_involved = states;

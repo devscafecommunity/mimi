@@ -37,8 +37,8 @@ pub mod system_contexts {
     pub const GENERAL_ASSISTANT: &str =
         "You are a helpful AI assistant. Answer questions accurately and concisely.";
 
-    pub const CODE_HELPER: &str = 
-        "You are an expert programmer. Help with code questions and provide well-structured solutions.";
+    pub const CODE_HELPER: &str = "You are an expert programmer. Help with code questions and \
+        provide well-structured solutions.";
 
     pub const RESEARCH_ASSISTANT: &str =
         "You are a research assistant. Provide factual, well-sourced information.";

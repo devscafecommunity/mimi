@@ -8,7 +8,9 @@ fn test_help_flag() {
         .arg("--help")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Multimodal Instruction Master Interface"));
+        .stdout(predicate::str::contains(
+            "Multimodal Instruction Master Interface",
+        ));
 }
 
 #[test]

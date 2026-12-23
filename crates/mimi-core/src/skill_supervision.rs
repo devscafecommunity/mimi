@@ -29,8 +29,7 @@ where
     Fut: std::future::Future<Output = Result<T>>,
 {
     watchdog.register_task_with_container(task_id, timeout, container_id.clone());
-    crate::odlaguna_supervisor::mirror_register_if_active(task_id, timeout, container_id)
-        .await;
+    crate::odlaguna_supervisor::mirror_register_if_active(task_id, timeout, container_id).await;
 
     match tokio::time::timeout(timeout, operation()).await {
         Ok(Ok(value)) => {
@@ -164,11 +163,7 @@ mod tests {
     #[tokio::test]
     async fn intervene_reports_container_without_docker_kill() {
         let mut wd = OdlagunaWatchdog::new();
-        wd.register_task_with_container(
-            "t-exp",
-            Duration::from_millis(1),
-            Some("cid-123".into()),
-        );
+        wd.register_task_with_container("t-exp", Duration::from_millis(1), Some("cid-123".into()));
         std::thread::sleep(Duration::from_millis(5));
         let killed = intervene_expired_containers(&mut wd).await.expect("ok");
         assert_eq!(killed, 0);

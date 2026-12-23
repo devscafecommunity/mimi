@@ -3,7 +3,9 @@
 use mimi_core::{CircuitBreaker, CircuitBreakerSnapshot};
 
 use super::{
-    adapter::AiRequest, config::AdapterConfig, error::AdapterResult,
+    adapter::AiRequest,
+    config::AdapterConfig,
+    error::AdapterResult,
     runtime::{invoke_prompt_with_context, resolve_adapter_config},
     AdapterFactory, AiResponse,
 };

@@ -16,11 +16,11 @@ mod heartbeat;
 mod docker;
 
 pub use config::{ResourceLimits, SkillRunRequest, SkillRunResult, SkillRunStatus};
-pub use lifecycle::{RestartPolicy, run_with_restart};
+pub use lifecycle::{run_with_restart, RestartPolicy};
 pub use mock::MockSkillRuntime;
 pub use pool::SkillContainerPool;
-pub use warm_pool::SkillWarmPool;
 pub use runtime::SkillRuntime;
+pub use warm_pool::SkillWarmPool;
 
 #[cfg(feature = "docker")]
 pub use docker::BollardSkillRuntime;

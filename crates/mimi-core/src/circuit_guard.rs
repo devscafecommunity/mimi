@@ -76,10 +76,7 @@ mod tests {
     async fn breaker_open_returns_fallback() {
         let breaker = CircuitBreaker::new(1, Duration::from_secs(30));
         breaker.record_failure();
-        let out = with_circuit_breaker(&breaker, 42, || async {
-            Ok::<_, anyhow::Error>(99)
-        })
-        .await;
+        let out = with_circuit_breaker(&breaker, 42, || async { Ok::<_, anyhow::Error>(99) }).await;
         assert_eq!(out, 42);
     }
 

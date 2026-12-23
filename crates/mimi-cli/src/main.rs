@@ -1,6 +1,6 @@
+use clap::Parser;
 use mimi_cli::cli::{Cli, CommandHandler};
 use mimi_cli::init_logging;
-use clap::Parser;
 use std::process;
 
 #[tokio::main]
@@ -23,10 +23,10 @@ async fn main() {
     match handler.handle(cli.command).await {
         Ok(exit_code) => {
             process::exit(exit_code);
-        }
+        },
         Err(e) => {
             eprintln!("{}", e.user_message());
             process::exit(e.exit_code());
-        }
+        },
     }
 }

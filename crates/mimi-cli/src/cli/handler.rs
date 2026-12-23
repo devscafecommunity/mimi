@@ -1,9 +1,10 @@
-use crate::ai::{
-    adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_config,
-};
+use crate::ai::{adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_config};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::cli::error::{CliError, CliResult, EXIT_SUCCESS};
+use crate::cli::{Commands, Formatter, GlobalOpts, OutputFormat, Priority};
+use crate::config::ConfigLoader;
 use mimi_core::{
     circuit_breakers, connect_zenoh_if_requested, flush_with_retry, intervention_context,
     odlaguna_deadline, pandora_context_with_fallback, run_daemon, run_isolated_skill_supervised,
@@ -11,11 +12,8 @@ use mimi_core::{
     IsolatedSkillPayload, OdlagunaWatchdog, PandoraClient, PriscillaAdvisor, PriscillaConfig,
     TaskDraftMessage,
 };
-use uuid::Uuid;
-use crate::cli::error::{CliError, CliResult, EXIT_SUCCESS};
-use crate::cli::{Commands, Formatter, GlobalOpts, OutputFormat, Priority};
-use crate::config::ConfigLoader;
 use tracing::info;
+use uuid::Uuid;
 
 pub struct CommandHandler {
     global_opts: GlobalOpts,
@@ -53,7 +51,10 @@ impl CommandHandler {
                 include_context,
                 limit,
                 ..
-            }) => self.handle_query(&query, filter, include_context, limit).await,
+            }) => {
+                self.handle_query(&query, filter, include_context, limit)
+                    .await
+            },
 
             Some(Commands::Config { subcommand }) => {
                 use crate::cli::commands::ConfigSubcommand;
@@ -101,15 +102,16 @@ impl CommandHandler {
                         skill_id,
                         with_patterns,
                         pattern_window,
-                    } => self
-                        .handle_debug_priscilla_critique(
+                    } => {
+                        self.handle_debug_priscilla_critique(
                             &text,
                             tokens,
                             skill_id,
                             with_patterns,
                             pattern_window,
                         )
-                        .await,
+                        .await
+                    },
                 }
             },
 
@@ -298,9 +300,12 @@ impl CommandHandler {
                         "expanded": bundle.expanded,
                     });
                 }
-                println!("{}", serde_json::to_string_pretty(&payload).map_err(|e| {
-                    CliError::UnknownError(format!("failed to encode JSON: {}", e))
-                })?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).map_err(|e| {
+                        CliError::UnknownError(format!("failed to encode JSON: {}", e))
+                    })?
+                );
             },
             OutputFormat::Yaml => {
                 println!("content: {}", response.content);
@@ -499,20 +504,15 @@ impl CommandHandler {
             guard.health_check().await.map_err(adapter_to_cli)?;
         }
 
-        let response = invoke_prompt(
-            &adapter_config,
-            "Respond with exactly one word: ready",
-        )
-        .await
-        .map_err(adapter_to_cli)?;
+        let response = invoke_prompt(&adapter_config, "Respond with exactly one word: ready")
+            .await
+            .map_err(adapter_to_cli)?;
 
         println!(
             "{}",
             self.formatter.format_success(&format!(
                 "Adapter '{}' OK — model {} ({} tokens)",
-                adapter,
-                response.model,
-                response.tokens_used
+                adapter, response.model, response.tokens_used
             ))
         );
         println!("{}", response.content);
@@ -582,8 +582,9 @@ impl CommandHandler {
         let zenoh_bus = connect_zenoh_if_requested()
             .await
             .map_err(|e| CliError::ExecutionError(e.to_string()))?;
-        let _odlaguna_supervisor = start_scoped_odlaguna_supervisor(pandora.clone(), zenoh_bus.clone())
-            .map_err(|e| CliError::ExecutionError(e.to_string()))?;
+        let _odlaguna_supervisor =
+            start_scoped_odlaguna_supervisor(pandora.clone(), zenoh_bus.clone())
+                .map_err(|e| CliError::ExecutionError(e.to_string()))?;
         let intervention = intervention_context(pandora.as_ref(), zenoh_bus.as_deref());
 
         let spec = IsolatedSkillPayload {
@@ -594,15 +595,10 @@ impl CommandHandler {
             network_isolated: true,
         };
 
-        let result = run_isolated_skill_supervised(
-            &mut watchdog,
-            &task_id,
-            spec,
-            timeout,
-            intervention,
-        )
-            .await
-            .map_err(|e| CliError::ExecutionError(e.to_string()))?;
+        let result =
+            run_isolated_skill_supervised(&mut watchdog, &task_id, spec, timeout, intervention)
+                .await
+                .map_err(|e| CliError::ExecutionError(e.to_string()))?;
 
         skill_run_succeeded(&result).map_err(|e| CliError::ExecutionError(e.to_string()))?;
 
@@ -621,8 +617,7 @@ impl CommandHandler {
                     "{}",
                     self.formatter.format_success(&format!(
                         "Skill run ok (container_id={}, exit={:?})",
-                        result.container_id,
-                        result.exit_code
+                        result.container_id, result.exit_code
                     ))
                 );
                 if !result.logs.is_empty() {
@@ -703,9 +698,7 @@ impl CommandHandler {
                     "{}",
                     self.formatter.format_success(&format!(
                         "Priscilla critique for task {} (necessity={:.2}, cost={:.2})",
-                        critique.task_id,
-                        critique.necessity_score,
-                        critique.cost_score
+                        critique.task_id, critique.necessity_score, critique.cost_score
                     ))
                 );
                 if !critique.concerns.is_empty() {

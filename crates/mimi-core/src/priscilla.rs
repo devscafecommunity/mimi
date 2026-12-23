@@ -51,10 +51,18 @@ impl PriscillaAdvisor {
         let mut suggestions = Vec::new();
 
         let necessity = analyze_necessity(&draft.intent, self.config.cynicism, &mut concerns);
-        let cost = analyze_cost(draft.estimated_tokens, self.config.cynicism, &mut concerns, &mut suggestions);
+        let cost = analyze_cost(
+            draft.estimated_tokens,
+            self.config.cynicism,
+            &mut concerns,
+            &mut suggestions,
+        );
 
         if draft.skill_id.is_none() {
-            suggestions.push("Consider reusing an existing skill from Pandora before creating a new path.".into());
+            suggestions.push(
+                "Consider reusing an existing skill from Pandora before creating a new path."
+                    .into(),
+            );
         }
 
         CritiqueCommentaryMessage {

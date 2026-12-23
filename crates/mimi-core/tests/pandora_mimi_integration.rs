@@ -1,10 +1,10 @@
 //! M2.6 — Mimi state machine + Pandora (offline Neo4j).
 
+use mimi_core::state_machine::{Task, TaskType};
 use mimi_core::{
     execute_next_task_with_pandora, execute_task_with_context, Neo4jConfig, PandoraClient,
     StateManager,
 };
-use mimi_core::state_machine::{Task, TaskType};
 
 async fn offline_pandora() -> PandoraClient {
     PandoraClient::with_config(Neo4jConfig {
@@ -29,8 +29,10 @@ async fn mimi_pandora_task_flow_offline() {
         .await
         .expect("execute");
     assert!(summary.success);
-    assert!(summary.bundle.prompt_block.contains("heatmap")
-        || summary.bundle.prompt_block.contains("MiMi"));
+    assert!(
+        summary.bundle.prompt_block.contains("heatmap")
+            || summary.bundle.prompt_block.contains("MiMi")
+    );
 }
 
 #[tokio::test]
@@ -43,6 +45,8 @@ async fn mimi_pandora_records_outcome_in_heatmap() {
         .await
         .expect("run");
     let hot = pandora.hot_contexts(20).await.expect("hot");
-    assert!(hot.iter().any(|n| n.id.contains("task:") || n.id.contains("ctx:")));
+    assert!(hot
+        .iter()
+        .any(|n| n.id.contains("task:") || n.id.contains("ctx:")));
     assert!(summary.success);
 }

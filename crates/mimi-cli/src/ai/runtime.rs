@@ -12,10 +12,9 @@ pub fn adapter_to_cli(err: AdapterError) -> crate::cli::error::CliError {
             crate::cli::error::CliError::ConfigError(msg)
         },
         AdapterError::AdapterNotFound(msg) => crate::cli::error::CliError::NotFound(msg),
-        AdapterError::Timeout(ms) => crate::cli::error::CliError::NetworkError(format!(
-            "adapter timeout after {}ms",
-            ms
-        )),
+        AdapterError::Timeout(ms) => {
+            crate::cli::error::CliError::NetworkError(format!("adapter timeout after {}ms", ms))
+        },
         AdapterError::RateLimited(secs) => crate::cli::error::CliError::NetworkError(format!(
             "rate limited, retry after {}s",
             secs
@@ -36,7 +35,10 @@ pub fn resolve_adapter_config(file: &Config) -> AdapterResult<AdapterConfig> {
     })
 }
 
-pub async fn invoke_prompt(config: &AdapterConfig, prompt: &str) -> AdapterResult<super::AiResponse> {
+pub async fn invoke_prompt(
+    config: &AdapterConfig,
+    prompt: &str,
+) -> AdapterResult<super::AiResponse> {
     invoke_prompt_with_context(config, prompt, None).await
 }
 
