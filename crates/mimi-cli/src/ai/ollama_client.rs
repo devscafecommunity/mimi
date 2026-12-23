@@ -1,5 +1,5 @@
-use reqwest::{Client, ClientBuilder};
-use serde_json::{json, Value};
+use reqwest::{Client, ClientBuilder, Response};
+use serde_json::{json, Map, Value};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -21,12 +21,139 @@ pub struct OllamaResponse {
 }
 
 /// Ollama API connection mode
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OllamaMode {
-    /// Local Ollama instance (http://localhost:11434)
+    /// Self-hosted Ollama instance (http://localhost:11434)
     Local,
     /// Cloud Ollama API (https://ollama.com)
     Cloud,
+}
+
+/// Whether a reasoning-capable model runs a thinking pass before answering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThinkMode {
+    Off,
+    On,
+    /// Leave the `think` field out and let the model decide.
+    ModelDefault,
+}
+
+/// Defaults that differ between a self-hosted GPU and Ollama Cloud.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OllamaProfile {
+    pub endpoint: &'static str,
+    pub model: &'static str,
+    pub timeout_ms: u64,
+    /// Context window requested per call; `None` leaves it to the server.
+    pub num_ctx: Option<u32>,
+    pub think: ThinkMode,
+}
+
+/// Sized for an 8 GB GPU shared with a desktop session: the model stays fully on
+/// the GPU at this context length and leaves room for an embedding model.
+static LOCAL_PROFILE: OllamaProfile = OllamaProfile {
+    endpoint: "http://localhost:11434",
+    model: "qwen3.5:4b-q4_K_M",
+    // The very first load of a model can take over a minute.
+    timeout_ms: 300_000,
+    num_ctx: Some(8192),
+    // Thinking turns a sub-second answer into tens of seconds on a small GPU.
+    think: ThinkMode::Off,
+};
+
+static CLOUD_PROFILE: OllamaProfile = OllamaProfile {
+    endpoint: "https://ollama.com",
+    model: "gemma4:31b",
+    timeout_ms: 60_000,
+    num_ctx: None,
+    think: ThinkMode::ModelDefault,
+};
+
+impl OllamaMode {
+    /// Anything that is not Ollama Cloud is treated as self-hosted.
+    pub fn for_endpoint(endpoint: &str) -> Self {
+        if endpoint.contains("ollama.com") {
+            Self::Cloud
+        } else {
+            Self::Local
+        }
+    }
+
+    /// Mode assumed when no endpoint is configured: an API key only applies to the cloud.
+    pub fn for_credentials(has_api_key: bool) -> Self {
+        if has_api_key {
+            Self::Cloud
+        } else {
+            Self::Local
+        }
+    }
+
+    pub fn profile(self) -> &'static OllamaProfile {
+        match self {
+            Self::Local => &LOCAL_PROFILE,
+            Self::Cloud => &CLOUD_PROFILE,
+        }
+    }
+
+    fn missing_model_hint(self, model: &str) -> String {
+        match self {
+            Self::Local => format!("run `ollama pull {model}`"),
+            Self::Cloud => "list available models at https://ollama.com/api/tags".to_string(),
+        }
+    }
+}
+
+impl ThinkMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "false" | "0" | "off" => Some(Self::Off),
+            "true" | "1" | "on" => Some(Self::On),
+            "auto" => Some(Self::ModelDefault),
+            _ => None,
+        }
+    }
+
+    fn as_flag(self) -> Option<bool> {
+        match self {
+            Self::Off => Some(false),
+            Self::On => Some(true),
+            Self::ModelDefault => None,
+        }
+    }
+}
+
+/// Tuning sent with every chat request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OllamaRuntimeOptions {
+    pub num_ctx: Option<u32>,
+    pub think: ThinkMode,
+}
+
+impl OllamaRuntimeOptions {
+    pub fn for_mode(mode: OllamaMode) -> Self {
+        let profile = mode.profile();
+        Self {
+            num_ctx: profile.num_ctx,
+            think: profile.think,
+        }
+    }
+
+    /// Profile defaults for `mode`, overridden by `OLLAMA_NUM_CTX` / `OLLAMA_THINK`.
+    pub fn from_env(mode: OllamaMode) -> Self {
+        Self::from_lookup(mode, |key| std::env::var(key).ok())
+    }
+
+    pub fn from_lookup(mode: OllamaMode, lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let defaults = Self::for_mode(mode);
+        Self {
+            num_ctx: lookup("OLLAMA_NUM_CTX")
+                .and_then(|raw| raw.trim().parse().ok())
+                .or(defaults.num_ctx),
+            think: lookup("OLLAMA_THINK")
+                .and_then(|raw| ThinkMode::parse(&raw))
+                .unwrap_or(defaults.think),
+        }
+    }
 }
 
 /// Low-level Ollama API client supporting both local and cloud modes
@@ -37,6 +164,7 @@ pub struct OllamaClient {
     api_key: Option<String>,
     mode: OllamaMode,
     timeout: Duration,
+    options: OllamaRuntimeOptions,
 }
 
 #[derive(Error, Debug)]
@@ -61,30 +189,15 @@ pub enum OllamaClientError {
 
     #[error("Authentication failed: {0}")]
     AuthenticationFailed(String),
+
+    #[error("Model '{model}' is not available: {hint}")]
+    ModelNotFound { model: String, hint: String },
 }
 
 impl OllamaClient {
     /// Create a new Ollama API client for local mode
     pub fn new_local(endpoint: String, timeout_ms: u64) -> Result<Self, OllamaClientError> {
-        if endpoint.is_empty() {
-            return Err(OllamaClientError::InvalidRequest(
-                "Endpoint cannot be empty".to_string(),
-            ));
-        }
-
-        let client = ClientBuilder::new()
-            .timeout(Duration::from_millis(timeout_ms))
-            .connection_verbose(false)
-            .build()
-            .map_err(|e| OllamaClientError::RequestFailed(e.to_string()))?;
-
-        Ok(OllamaClient {
-            client,
-            endpoint,
-            api_key: None,
-            mode: OllamaMode::Local,
-            timeout: Duration::from_millis(timeout_ms),
-        })
+        Self::build(endpoint, None, OllamaMode::Local, timeout_ms)
     }
 
     /// Create a new Ollama API client for cloud mode
@@ -99,6 +212,15 @@ impl OllamaClient {
             ));
         }
 
+        Self::build(endpoint, Some(api_key), OllamaMode::Cloud, timeout_ms)
+    }
+
+    fn build(
+        endpoint: String,
+        api_key: Option<String>,
+        mode: OllamaMode,
+        timeout_ms: u64,
+    ) -> Result<Self, OllamaClientError> {
         if endpoint.is_empty() {
             return Err(OllamaClientError::InvalidRequest(
                 "Endpoint cannot be empty".to_string(),
@@ -113,11 +235,18 @@ impl OllamaClient {
 
         Ok(OllamaClient {
             client,
+            options: OllamaRuntimeOptions::for_mode(OllamaMode::for_endpoint(&endpoint)),
             endpoint,
-            api_key: Some(api_key),
-            mode: OllamaMode::Cloud,
+            api_key,
+            mode,
             timeout: Duration::from_millis(timeout_ms),
         })
+    }
+
+    /// Replace the per-request tuning (context window, thinking).
+    pub fn with_options(mut self, options: OllamaRuntimeOptions) -> Self {
+        self.options = options;
+        self
     }
 
     /// Send a request to Ollama API and get response
@@ -126,16 +255,7 @@ impl OllamaClient {
         request: OllamaRequest,
     ) -> Result<OllamaResponse, OllamaClientError> {
         let url = format!("{}/api/chat", self.endpoint);
-
-        let body = json!({
-            "model": request.model,
-            "messages": [{
-                "role": "user",
-                "content": request.prompt
-            }],
-            "stream": false,
-            "temperature": request.temperature.unwrap_or(0.7),
-        });
+        let body = chat_body(&request, &self.options);
 
         let mut req_builder = self
             .client
@@ -157,62 +277,51 @@ impl OllamaClient {
             }
         })?;
 
-        let status = response.status();
+        if response.status().as_u16() != 200 {
+            return Err(self.error_for(response, &request.model).await);
+        }
 
-        match status.as_u16() {
-            200 => {
-                let json: Value = response
-                    .json()
-                    .await
-                    .map_err(|e| OllamaClientError::ParseError(e.to_string()))?;
+        let json: Value = response
+            .json()
+            .await
+            .map_err(|e| OllamaClientError::ParseError(e.to_string()))?;
 
-                self.parse_response(&json, &request.model)
+        self.parse_response(&json, &request.model)
+    }
+
+    /// Map a non-200 chat response to a client error.
+    async fn error_for(&self, response: Response, model: &str) -> OllamaClientError {
+        let status = response.status().as_u16();
+
+        if status == 429 {
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(1000);
+            return OllamaClientError::RateLimited(retry_after);
+        }
+
+        let message = response.json::<Value>().await.ok().and_then(|json| {
+            json.get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        let message_or = |fallback: &str| message.clone().unwrap_or_else(|| fallback.to_string());
+
+        match status {
+            401 | 403 => OllamaClientError::AuthenticationFailed(message_or("Unauthorized")),
+            // A 404 without a model in the message is a wrong URL, not a missing model.
+            404 if message.as_deref().is_some_and(|m| m.contains("model")) => {
+                OllamaClientError::ModelNotFound {
+                    model: model.to_string(),
+                    hint: OllamaMode::for_endpoint(&self.endpoint).missing_model_hint(model),
+                }
             },
-            401 | 403 => {
-                let json: Value = response.json().await.unwrap_or_else(|_| Value::Null);
-                let error_msg = json
-                    .get("error")
-                    .and_then(|e| e.as_str())
-                    .unwrap_or("Unauthorized");
-
-                Err(OllamaClientError::AuthenticationFailed(
-                    error_msg.to_string(),
-                ))
-            },
-            429 => {
-                let retry_after = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(1000);
-
-                Err(OllamaClientError::RateLimited(retry_after))
-            },
-            400..=499 => {
-                let json: Value = response.json().await.unwrap_or_else(|_| Value::Null);
-
-                let error_msg = json
-                    .get("error")
-                    .and_then(|e| e.as_str())
-                    .unwrap_or("Unknown client error");
-
-                Err(OllamaClientError::ApiError(error_msg.to_string()))
-            },
-            500..=599 => {
-                let json: Value = response.json().await.unwrap_or_else(|_| Value::Null);
-
-                let error_msg = json
-                    .get("error")
-                    .and_then(|e| e.as_str())
-                    .unwrap_or("Unknown server error");
-
-                Err(OllamaClientError::ApiError(error_msg.to_string()))
-            },
-            _ => Err(OllamaClientError::ApiError(format!(
-                "Unexpected status code: {}",
-                status
-            ))),
+            400..=499 => OllamaClientError::ApiError(message_or("Unknown client error")),
+            500..=599 => OllamaClientError::ApiError(message_or("Unknown server error")),
+            _ => OllamaClientError::ApiError(format!("Unexpected status code: {}", status)),
         }
     }
 
@@ -229,13 +338,16 @@ impl OllamaClient {
             .ok_or_else(|| OllamaClientError::ParseError("No content in response".to_string()))?
             .to_string();
 
-        // Parse token usage if available (approximated from response)
-        let tokens_used = 0u32; // Ollama doesn't always return token count in /api/chat
+        // Prompt + completion tokens; both are absent when the server omits usage.
+        let tokens: u64 = ["prompt_eval_count", "eval_count"]
+            .iter()
+            .filter_map(|key| json.get(*key).and_then(Value::as_u64))
+            .sum();
 
         Ok(OllamaResponse {
             text,
             model: model.to_string(),
-            tokens_used,
+            tokens_used: u32::try_from(tokens).unwrap_or(u32::MAX),
         })
     }
 
@@ -270,9 +382,67 @@ impl OllamaClient {
     }
 }
 
+/// Build the `/api/chat` payload. Sampling settings go under `options`: Ollama
+/// silently ignores them at the top level.
+fn chat_body(request: &OllamaRequest, tuning: &OllamaRuntimeOptions) -> Value {
+    let system = request
+        .system_context
+        .as_deref()
+        .filter(|context| !context.trim().is_empty());
+
+    let messages: Vec<Value> = [
+        system.map(|content| ("system", content)),
+        Some(("user", request.prompt.as_str())),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(role, content)| json!({ "role": role, "content": content }))
+    .collect();
+
+    let options: Map<String, Value> = [
+        ("temperature", request.temperature.map(Value::from)),
+        ("num_predict", request.max_tokens.map(Value::from)),
+        ("num_ctx", tuning.num_ctx.map(Value::from)),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| value.map(|value| (key.to_string(), value)))
+    .collect();
+
+    let mut body = json!({
+        "model": request.model,
+        "messages": messages,
+        "stream": false,
+    });
+    if !options.is_empty() {
+        body["options"] = Value::Object(options);
+    }
+    if let Some(think) = tuning.think.as_flag() {
+        body["think"] = json!(think);
+    }
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(system_context: Option<&str>) -> OllamaRequest {
+        OllamaRequest {
+            prompt: "What is the codename?".to_string(),
+            model: "qwen3.5:4b-q4_K_M".to_string(),
+            temperature: None,
+            max_tokens: None,
+            system_context: system_context.map(str::to_string),
+        }
+    }
+
+    fn lookup<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key| {
+            vars.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.to_string())
+        }
+    }
 
     #[test]
     fn test_ollama_client_creation_local_with_valid_endpoint() {
@@ -344,5 +514,158 @@ mod tests {
 
         let result = client.parse_response(&json, "llama2");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_response_sums_prompt_and_completion_tokens() {
+        let client = OllamaClient::new_local("http://localhost:11434".to_string(), 30000).unwrap();
+        let json = json!({
+            "message": { "content": "ok" },
+            "prompt_eval_count": 70,
+            "eval_count": 19,
+        });
+
+        assert_eq!(client.parse_response(&json, "m").unwrap().tokens_used, 89);
+    }
+
+    #[test]
+    fn test_parse_response_without_usage_reports_zero_tokens() {
+        let client = OllamaClient::new_local("http://localhost:11434".to_string(), 30000).unwrap();
+        let json = json!({ "message": { "content": "ok" } });
+
+        assert_eq!(client.parse_response(&json, "m").unwrap().tokens_used, 0);
+    }
+
+    #[test]
+    fn test_chat_body_sends_system_context_before_the_prompt() {
+        let tuning = OllamaRuntimeOptions::for_mode(OllamaMode::Cloud);
+        let body = chat_body(&request(Some("Codename: HELIODOR")), &tuning);
+
+        assert_eq!(
+            body["messages"],
+            json!([
+                { "role": "system", "content": "Codename: HELIODOR" },
+                { "role": "user", "content": "What is the codename?" },
+            ])
+        );
+    }
+
+    #[test]
+    fn test_chat_body_omits_blank_system_context() {
+        let tuning = OllamaRuntimeOptions::for_mode(OllamaMode::Cloud);
+
+        for context in [None, Some("  \n")] {
+            let body = chat_body(&request(context), &tuning);
+            assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(body["messages"][0]["role"], "user");
+        }
+    }
+
+    #[test]
+    fn test_chat_body_places_sampling_settings_under_options() {
+        let tuning = OllamaRuntimeOptions {
+            num_ctx: Some(8192),
+            think: ThinkMode::Off,
+        };
+        let mut req = request(None);
+        req.temperature = Some(0.5);
+        req.max_tokens = Some(256);
+
+        let body = chat_body(&req, &tuning);
+
+        assert_eq!(body["options"]["temperature"], json!(0.5));
+        assert_eq!(body["options"]["num_predict"], json!(256));
+        assert_eq!(body["options"]["num_ctx"], json!(8192));
+        assert_eq!(body["think"], json!(false));
+        assert!(body.get("temperature").is_none());
+        assert_eq!(body["stream"], json!(false));
+    }
+
+    #[test]
+    fn test_chat_body_leaves_out_unset_tuning() {
+        let tuning = OllamaRuntimeOptions {
+            num_ctx: None,
+            think: ThinkMode::ModelDefault,
+        };
+
+        let body = chat_body(&request(None), &tuning);
+
+        assert!(body.get("options").is_none());
+        assert!(body.get("think").is_none());
+    }
+
+    #[test]
+    fn test_mode_is_derived_from_endpoint_and_credentials() {
+        assert_eq!(
+            OllamaMode::for_endpoint("https://ollama.com"),
+            OllamaMode::Cloud
+        );
+        assert_eq!(
+            OllamaMode::for_endpoint("http://localhost:11434"),
+            OllamaMode::Local
+        );
+        assert_eq!(
+            OllamaMode::for_endpoint("http://192.168.1.100:11434"),
+            OllamaMode::Local
+        );
+        assert_eq!(OllamaMode::for_credentials(true), OllamaMode::Cloud);
+        assert_eq!(OllamaMode::for_credentials(false), OllamaMode::Local);
+    }
+
+    #[test]
+    fn test_runtime_options_default_to_the_mode_profile() {
+        let local = OllamaRuntimeOptions::from_lookup(OllamaMode::Local, lookup(&[]));
+        assert_eq!(local.num_ctx, Some(8192));
+        assert_eq!(local.think, ThinkMode::Off);
+
+        let cloud = OllamaRuntimeOptions::from_lookup(OllamaMode::Cloud, lookup(&[]));
+        assert_eq!(cloud.num_ctx, None);
+        assert_eq!(cloud.think, ThinkMode::ModelDefault);
+    }
+
+    #[test]
+    fn test_runtime_options_environment_overrides_profile() {
+        let vars = [("OLLAMA_NUM_CTX", "16384"), ("OLLAMA_THINK", "true")];
+        let options = OllamaRuntimeOptions::from_lookup(OllamaMode::Local, lookup(&vars));
+
+        assert_eq!(options.num_ctx, Some(16384));
+        assert_eq!(options.think, ThinkMode::On);
+    }
+
+    #[test]
+    fn test_runtime_options_ignore_unparseable_values() {
+        let vars = [("OLLAMA_NUM_CTX", "lots"), ("OLLAMA_THINK", "maybe")];
+        let options = OllamaRuntimeOptions::from_lookup(OllamaMode::Local, lookup(&vars));
+
+        assert_eq!(options, OllamaRuntimeOptions::for_mode(OllamaMode::Local));
+    }
+
+    #[test]
+    fn test_think_mode_parsing() {
+        let cases = [
+            ("false", Some(ThinkMode::Off)),
+            ("OFF", Some(ThinkMode::Off)),
+            ("0", Some(ThinkMode::Off)),
+            ("true", Some(ThinkMode::On)),
+            (" on ", Some(ThinkMode::On)),
+            ("1", Some(ThinkMode::On)),
+            ("auto", Some(ThinkMode::ModelDefault)),
+            ("", None),
+            ("maybe", None),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(ThinkMode::parse(raw), expected, "input {raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_missing_model_hint_matches_where_the_model_would_come_from() {
+        assert!(OllamaMode::Local
+            .missing_model_hint("qwen3.5:4b-q4_K_M")
+            .contains("ollama pull qwen3.5:4b-q4_K_M"));
+        assert!(OllamaMode::Cloud
+            .missing_model_hint("gemma4:31b")
+            .contains("ollama.com/api/tags"));
     }
 }

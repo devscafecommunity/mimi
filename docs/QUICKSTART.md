@@ -6,7 +6,9 @@ Get the MiMi foundation stack running locally and run your first CLI commands.
 
 - Rust toolchain (stable)
 - Docker and Docker Compose
-- [Ollama Cloud](https://docs.ollama.com/cloud) API key ([create key](https://ollama.com/settings/keys)) — no local Ollama install
+- An LLM backend, either:
+  - local [Ollama](https://ollama.com/download) with `ollama pull qwen3.5:4b-q4_K_M` (default, fits an 8 GB GPU — see [OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md)), or
+  - an [Ollama Cloud](https://docs.ollama.com/cloud) API key ([create key](https://ollama.com/settings/keys))
 
 ### Arch Linux / CachyOS
 
@@ -69,18 +71,20 @@ cargo run -p mimi-cli -- debug adapter-test ollama
 cargo run -p mimi-cli -- repl
 ```
 
-With `OLLAMA_API_KEY` set (or a `.env` file in the project root), `query` and `exec` call Ollama Cloud directly.
+`query` and `exec` call the local Ollama server by default. With `OLLAMA_API_KEY` set (or in a `.env` file in the project root) they call Ollama Cloud instead.
 
 ## 4. Configuration
 
 ```bash
-export OLLAMA_API_KEY="your_key"   # from ollama.com/settings/keys
-export OLLAMA_MODEL="gemma4:31b"
 cargo run -p mimi-cli -- config list
 cargo run -p mimi-cli -- config init development
+
+# Ollama Cloud instead of the local GPU
+export OLLAMA_API_KEY="your_key"   # from ollama.com/settings/keys
+export OLLAMA_MODEL="gemma4:31b"
 ```
 
-Defaults target **Ollama Cloud** (`https://ollama.com`). See [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md). Optional Gemini fallback: `GEMINI_API_KEY`.
+Defaults target **local Ollama** (`http://localhost:11434`); see [OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md). Cloud: [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md). Optional Gemini fallback: `GEMINI_API_KEY`.
 
 ## 5. Tests
 

@@ -21,7 +21,7 @@ pub mod retry_strategy;
 pub use adapter::{
     AdapterCapabilities, AdapterInitParams, AiAdapter, AiRequest, AiResponse, SharedAdapter,
 };
-pub use config::AdapterConfig;
+pub use config::{AdapterConfig, AdapterFallbacks};
 pub use error::{AdapterError, AdapterResult};
 pub use factory::AdapterFactory;
 pub use gemini_adapter::GeminiAdapter;

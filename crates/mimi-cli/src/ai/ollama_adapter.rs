@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-use super::ollama_client::{OllamaClient, OllamaRequest};
+use super::ollama_client::{OllamaClient, OllamaMode, OllamaRequest, OllamaRuntimeOptions};
 use super::{
     AdapterCapabilities, AdapterConfig, AdapterError, AdapterInitParams, AdapterResult, AiAdapter,
     AiRequest, AiResponse,
@@ -37,19 +37,33 @@ impl OllamaAdapter {
             .ok_or_else(|| AdapterError::ConfigError("Endpoint not configured".to_string()))?
             .clone();
 
-        let client = if let Some(api_key) = &self.config.api_key {
-            // Cloud mode: use provided API key
-            OllamaClient::new_cloud(api_key.clone(), endpoint, self.config.timeout_ms)
-                .map_err(|e| AdapterError::InitializationError(e.to_string()))?
-        } else {
-            // Local mode: no API key needed
-            OllamaClient::new_local(endpoint, self.config.timeout_ms)
-                .map_err(|e| AdapterError::InitializationError(e.to_string()))?
-        };
+        let client = build_client(
+            self.config.api_key.as_deref(),
+            endpoint,
+            self.config.timeout_ms,
+        )?;
 
         *client_lock = Some(client.clone());
         Ok(client)
     }
+}
+
+/// A non-empty API key selects cloud authentication; tuning follows where the endpoint runs.
+fn build_client(
+    api_key: Option<&str>,
+    endpoint: String,
+    timeout_ms: u64,
+) -> AdapterResult<OllamaClient> {
+    let options = OllamaRuntimeOptions::from_env(OllamaMode::for_endpoint(&endpoint));
+
+    let client = match api_key.filter(|key| !key.is_empty()) {
+        Some(key) => OllamaClient::new_cloud(key.to_string(), endpoint, timeout_ms),
+        None => OllamaClient::new_local(endpoint, timeout_ms),
+    };
+
+    client
+        .map(|client| client.with_options(options))
+        .map_err(|e| AdapterError::InitializationError(e.to_string()))
 }
 
 #[async_trait]
@@ -61,13 +75,7 @@ impl AiAdapter for OllamaAdapter {
             .or_else(|| self.config.endpoint.clone())
             .ok_or_else(|| AdapterError::ConfigError("Endpoint must be configured".to_string()))?;
 
-        let client = if !params.api_key.is_empty() {
-            OllamaClient::new_cloud(params.api_key.clone(), endpoint, params.timeout_ms)
-                .map_err(|e| AdapterError::InitializationError(e.to_string()))?
-        } else {
-            OllamaClient::new_local(endpoint, params.timeout_ms)
-                .map_err(|e| AdapterError::InitializationError(e.to_string()))?
-        };
+        let client = build_client(Some(&params.api_key), endpoint, params.timeout_ms)?;
 
         client
             .health_check()

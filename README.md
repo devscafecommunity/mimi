@@ -54,7 +54,7 @@ Utilizamos um **Message Bus (Zenoh/NATS)** com serialização **FlatBuffers (Zer
 * **Scripting/Plugins:** Rhai (Embedded), WASM (Sandboxed Binaries)
 * **Communication:** Zenoh / ZeroMQ (Message Bus)
 * **Virtualization:** Docker (Isolated Workers)
-* **AI Adapters:** Ollama Cloud (default), Gemini API (optional fallback)
+* **AI Adapters:** Ollama local (default, GPU), Ollama Cloud, Gemini API (optional fallback)
 
 ---
 

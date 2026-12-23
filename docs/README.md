@@ -17,7 +17,8 @@ Comprehensive documentation for the MiMi project.
 
 ## API & performance
 
-- [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md) — default LLM backend (API key, models)
+- [OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md) — default LLM backend: local models on the GPU
+- [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md) — hosted LLM backend (API key, models)
 - [API-REFERENCE.md](./API-REFERENCE.md) — CLI, auth, WebSocket, adapters
 - [M1.6.2-BENCHMARKS.md](./M1.6.2-BENCHMARKS.md) — Criterion suites
 

@@ -24,7 +24,8 @@ pub struct GeminiConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OllamaConfig {
-    pub url: String,
+    /// Unset means automatic: the local Ollama server unless an API key is configured.
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,9 +61,7 @@ impl Default for Config {
                     api_key: None,
                     model: "gemini-pro".to_string(),
                 },
-                ollama: OllamaConfig {
-                    url: "https://ollama.com".to_string(),
-                },
+                ollama: OllamaConfig { url: None },
             },
             bus: BusConfig {
                 url: "tcp://127.0.0.1:7447".to_string(),
@@ -88,7 +87,6 @@ impl Default for Config {
 pub fn development_profile() -> Config {
     let mut cfg = Config::default();
     cfg.adapter.default = "ollama".to_string();
-    cfg.adapter.ollama.url = "https://ollama.com".to_string();
     cfg.log.level = "debug".to_string();
     cfg.security.enable_audit = false;
     cfg

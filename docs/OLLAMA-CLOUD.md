@@ -1,6 +1,6 @@
-# Ollama Cloud (MiMi default LLM)
+# Ollama Cloud
 
-MiMi uses **Ollama Cloud** by default: models run on `https://ollama.com` with an API key. You do **not** need to install the Ollama app or run `ollama serve` locally.
+MiMi uses **Ollama Cloud** as soon as `OLLAMA_API_KEY` is set: models run on `https://ollama.com`, with no local Ollama install. Without a key MiMi uses a local Ollama server instead — see [OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md).
 
 Official docs: [Ollama Cloud](https://docs.ollama.com/cloud).
 
@@ -42,10 +42,10 @@ MiMi talks to the **HTTP API**, so use the cloud API tag (e.g. `gemma4:31b`).
 
 ## MiMi adapter behavior
 
-- **Cloud**: `OLLAMA_API_KEY` set + endpoint `https://ollama.com` → `Authorization: Bearer` on `/api/chat`.
-- **Local** (optional dev only): empty API key + `http://localhost:11434` — not required for normal MiMi setup.
+- **Cloud**: `OLLAMA_API_KEY` set → endpoint defaults to `https://ollama.com`, `Authorization: Bearer` on `/api/chat`.
+- **Local**: no API key → `http://localhost:11434` ([OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md)).
 
-Environment resolution is implemented in `AdapterConfig::from_env()` (`crates/mimi-cli/src/ai/config.rs`). The CLI loads a `.env` file from the project root on startup (`dotenvy`).
+Environment resolution is implemented in `AdapterConfig::resolve()` (`crates/mimi-cli/src/ai/config.rs`). The CLI loads a `.env` file from the project root on startup (`dotenvy`).
 
 ## MiMi CLI
 
@@ -75,6 +75,6 @@ For agents built on top of MiMi, Ollama also documents:
 |---------|-----|
 | 401 Unauthorized | Check `OLLAMA_API_KEY` |
 | Model not found | List models: `curl https://ollama.com/api/tags` |
-| Connection refused to `11434` | You are pointing at local Ollama; switch to `https://ollama.com` |
+| Connection refused to `11434` | No API key was found, so MiMi fell back to local Ollama; set `OLLAMA_API_KEY` |
 
 See also [TROUBLESHOOTING.md](./TROUBLESHOOTING.md).

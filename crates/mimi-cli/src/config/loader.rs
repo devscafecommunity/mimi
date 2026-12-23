@@ -2,6 +2,9 @@ use super::defaults::Config;
 use crate::cli::error::{CliError, CliResult};
 use std::path::PathBuf;
 
+/// Shown for (and accepted as) an unset `adapter.ollama.url`.
+const OLLAMA_URL_AUTO: &str = "auto";
+
 pub struct ConfigLoader;
 
 impl ConfigLoader {
@@ -48,7 +51,12 @@ impl ConfigLoader {
         match key {
             "adapter.default" => Ok(config.adapter.default.clone()),
             "adapter.gemini.model" => Ok(config.adapter.gemini.model.clone()),
-            "adapter.ollama.url" => Ok(config.adapter.ollama.url.clone()),
+            "adapter.ollama.url" => Ok(config
+                .adapter
+                .ollama
+                .url
+                .clone()
+                .unwrap_or_else(|| OLLAMA_URL_AUTO.to_string())),
             "bus.url" => Ok(config.bus.url.clone()),
             "log.level" => Ok(config.log.level.clone()),
             "memory.max_size" => Ok(config.memory.max_size.clone()),
@@ -61,7 +69,11 @@ impl ConfigLoader {
         match key {
             "adapter.default" => config.adapter.default = value.to_string(),
             "adapter.gemini.model" => config.adapter.gemini.model = value.to_string(),
-            "adapter.ollama.url" => config.adapter.ollama.url = value.to_string(),
+            "adapter.ollama.url" => {
+                config.adapter.ollama.url = Some(value)
+                    .filter(|url| *url != OLLAMA_URL_AUTO)
+                    .map(str::to_string);
+            },
             "bus.url" => config.bus.url = value.to_string(),
             "log.level" => {
                 if !["trace", "debug", "info", "warn", "error"].contains(&value) {
