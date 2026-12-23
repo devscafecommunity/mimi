@@ -22,7 +22,20 @@ num_cpus = "1.16"
 rand = "0.8"
 neo4rs = "0.8"
 ryzu-runtime = { path = "../ryzu-runtime" }
-zenoh = { version = "1.4.0", default-features = true, optional = true }
+# Zenoh's default features minus three:
+# - `auth_pubkey` and `transport_multilink` pull in `rsa` (RUSTSEC-2023-0071, no fix in 0.9)
+# - `transport_compression` is the only code that calls `lz4_flex` decompression
+#   (RUSTSEC-2026-0041); zenoh-transport still pins lz4_flex 0.10 as a dependency
+zenoh = { version = "1.4.0", default-features = false, optional = true, features = [
+    "auth_usrpwd",
+    "transport_quic",
+    "transport_quic_datagram",
+    "transport_tcp",
+    "transport_tls",
+    "transport_udp",
+    "transport_unixsock-stream",
+    "transport_ws",
+] }
 
 [features]
 default = []

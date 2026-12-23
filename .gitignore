@@ -77,7 +77,6 @@ compile_commands.json
 # Rust build artifacts
 /target/
 target/
-Cargo.lock
 **/*.rs.bk
 
 # IDE and Editor files for Rust projects

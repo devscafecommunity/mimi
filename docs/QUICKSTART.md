@@ -94,6 +94,18 @@ cargo test -p mimi-cli
 cargo test -p mimi-cli --test e2e_cli_workflow
 ```
 
+CI runs these checks on every pull request, so run them before pushing:
+
+```bash
+cargo fmt -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test
+cargo audit --ignore RUSTSEC-2026-0041   # see .github/workflows/ci.yml for why
+```
+
+Tests that need a real service are ignored by default; each file's header says how to
+run it (`ai_ollama_local_live`, `zenoh_router_live`, the Docker and Neo4j integration tests).
+
 ## 6. Benchmarks
 
 See [M1.6.2-BENCHMARKS.md](./M1.6.2-BENCHMARKS.md).
