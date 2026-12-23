@@ -2,6 +2,10 @@
 //!
 //! Provides infrastructure for spawning test servers, CLI processes, and managing test lifecycle.
 
+// Shared by several test binaries through `mod cli_integration_utils;`, and each of them
+// uses a different subset of these helpers.
+#![allow(dead_code)]
+
 use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -236,10 +240,17 @@ impl Default for TestContext {
     }
 }
 
+/// The `mimi` binary Cargo built for this test run.
+///
+/// Running it directly (instead of through `cargo run`) keeps the tests fast and stops
+/// them from queueing on Cargo's build lock.
+fn mimi() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_mimi"))
+}
+
 /// Run CLI command with given arguments
 pub fn run_cli_command(args: &[&str]) -> Result<CliOutput, String> {
-    let output = Command::new("cargo")
-        .args(&["run", "-p", "mimi-cli", "--"])
+    let output = mimi()
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -255,8 +266,7 @@ pub fn run_cli_command(args: &[&str]) -> Result<CliOutput, String> {
 
 /// Run CLI command and spawn as process
 pub fn spawn_cli_command(args: &[&str]) -> Result<CliProcess, String> {
-    let child = Command::new("cargo")
-        .args(&["run", "-p", "mimi-cli", "--"])
+    let child = mimi()
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
