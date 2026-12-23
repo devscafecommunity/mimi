@@ -3,9 +3,7 @@
 
 #[cfg(feature = "docker")]
 mod docker_tests {
-    use ryzu_runtime::{
-        BollardSkillRuntime, ResourceLimits, SkillRunRequest, SkillRunStatus, SkillRuntime,
-    };
+    use ryzu_runtime::{BollardSkillRuntime, ResourceLimits, SkillRunRequest, SkillRunStatus};
 
     fn docker_integration_enabled() -> bool {
         std::env::var("DOCKER_INTEGRATION")
@@ -43,7 +41,7 @@ mod docker_tests {
             .expect("run");
 
         assert!(
-            result.logs.contains("CURL_FAILED=0") == false,
+            !result.logs.contains("CURL_FAILED=0"),
             "expected curl to fail under network_mode=none, logs={}",
             result.logs
         );

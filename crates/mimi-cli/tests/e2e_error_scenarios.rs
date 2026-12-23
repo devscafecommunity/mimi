@@ -265,9 +265,8 @@ async fn test_concurrent_failures_handled() {
 
     let mut error_count = 0;
     for handle in handles {
-        match handle.await {
-            Ok(Err(_)) => error_count += 1,
-            _ => {},
+        if let Ok(Err(_)) = handle.await {
+            error_count += 1;
         }
     }
 

@@ -35,9 +35,8 @@ pub fn violation_from_stats(stats: &Stats, limits: &ResourceLimits) -> Option<Re
     }
 
     let cpu = &stats.cpu_stats;
-    let total = u64::try_from(cpu.cpu_usage.total_usage).unwrap_or(0);
+    let total = cpu.cpu_usage.total_usage;
     if let Some(system) = cpu.system_cpu_usage {
-        let system = u64::try_from(system).unwrap_or(0);
         if system > 0 {
             let pct = (total as f64 / system as f64) * 100.0;
             if pct > limits.cpu_percent as f64 * 1.1 {

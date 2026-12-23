@@ -513,7 +513,7 @@ impl PandoraClient {
             cache
                 .hot_snapshot(limit.max(1))
                 .into_iter()
-                .map(|c| cached_to_record(c))
+                .map(cached_to_record)
                 .collect::<Vec<_>>()
         };
 
@@ -749,7 +749,7 @@ impl PandoraClient {
             }
         }
 
-        patterns.sort_by(|a, b| b.last_occurrence.cmp(&a.last_occurrence));
+        patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.last_occurrence));
         Ok(patterns)
     }
 
@@ -1286,6 +1286,7 @@ mod tests {
         assert_eq!(hot.len(), 1);
     }
 
+    #[tokio::test]
     async fn test_resolve_context_bundle_in_memory() {
         let client = PandoraClient::with_config(Neo4jConfig {
             uri: "bolt://127.0.0.1:1".to_string(),
@@ -1304,6 +1305,7 @@ mod tests {
         assert!(!bundle.query_context_id.is_empty());
     }
 
+    #[tokio::test]
     async fn test_flush_heatmap_without_neo4j() {
         let client = PandoraClient::with_config(Neo4jConfig {
             uri: "bolt://127.0.0.1:1".to_string(),

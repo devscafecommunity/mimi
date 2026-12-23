@@ -8,8 +8,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+/// An adapter together with its live health record.
+pub type RegisteredAdapter = (SharedAdapter, Arc<RwLock<AdapterHealth>>);
+
 pub struct AdapterRegistry {
-    pub adapters: RwLock<HashMap<String, (SharedAdapter, Arc<RwLock<AdapterHealth>>)>>,
+    pub adapters: RwLock<HashMap<String, RegisteredAdapter>>,
     pub priority: Vec<String>,
     pub performance_tracker: Option<Arc<PerformanceTracker>>,
 }
@@ -81,7 +84,7 @@ impl AdapterRegistry {
             }
         }
 
-        for (_, (adapter, health)) in adapters.iter() {
+        for (adapter, health) in adapters.values() {
             let h = health.read().await;
             if h.is_healthy {
                 return Ok(adapter.clone());
@@ -178,7 +181,7 @@ impl AdapterRegistry {
         if let Some(tracker) = &self.performance_tracker {
             tracker
                 .get_timeout(adapter_name)
-                .map_err(|e| AdapterError::AllAdaptersFailed(e))
+                .map_err(AdapterError::AllAdaptersFailed)
         } else {
             Err(AdapterError::AllAdaptersFailed(
                 "performance tracker not initialized".to_string(),

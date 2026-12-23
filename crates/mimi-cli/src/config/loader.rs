@@ -30,17 +30,17 @@ impl ConfigLoader {
     /// Save config to file
     pub fn save(config: &Config, path: &PathBuf) -> CliResult<()> {
         let toml_str = toml::to_string_pretty(config).map_err(|e| {
-            CliError::IoError(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("Cannot serialize config: {}", e),
-            ))
+            CliError::IoError(std::io::Error::other(format!(
+                "Cannot serialize config: {}",
+                e
+            )))
         })?;
 
         std::fs::write(path, toml_str).map_err(|e| {
-            CliError::IoError(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("Cannot write config file: {}", e),
-            ))
+            CliError::IoError(std::io::Error::other(format!(
+                "Cannot write config file: {}",
+                e
+            )))
         })?;
 
         Ok(())

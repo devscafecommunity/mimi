@@ -77,7 +77,6 @@ async fn test_degraded_mode_operation() {
 #[tokio::test]
 async fn test_circuit_breaker_prevents_overload() {
     let breaker = Arc::new(CircuitBreaker::new(3, Duration::from_secs(5)));
-    let manager = Arc::new(StateManager::new());
 
     // Simulate 3 failures
     for _ in 0..3 {

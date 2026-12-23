@@ -26,7 +26,9 @@ async fn test_adapter_initialize_with_valid_key() {
         max_retries: 3,
     };
 
-    let result = adapter.initialize(params).await;
+    // The outcome depends on the network (the key is fake); only the adapter's
+    // identity is asserted.
+    let _outcome = adapter.initialize(params).await;
     assert_eq!(adapter.adapter_name(), "gemini");
 }
 

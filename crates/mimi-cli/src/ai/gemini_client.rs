@@ -104,7 +104,7 @@ impl GeminiClient {
         if let Some(max_tok) = request.max_tokens {
             gen_config["maxOutputTokens"] = json!(max_tok);
         }
-        if !gen_config.is_null() && gen_config.as_object().map_or(false, |m| !m.is_empty()) {
+        if !gen_config.is_null() && gen_config.as_object().is_some_and(|m| !m.is_empty()) {
             body["generationConfig"] = gen_config;
         }
 
@@ -146,7 +146,7 @@ impl GeminiClient {
                 Err(GeminiClientError::RateLimited(retry_after))
             },
             400..=499 => {
-                let json: Value = response.json().await.unwrap_or_else(|_| Value::Null);
+                let json: Value = response.json().await.unwrap_or(Value::Null);
 
                 let error_msg = json
                     .get("error")
@@ -157,7 +157,7 @@ impl GeminiClient {
                 Err(GeminiClientError::ApiError(error_msg.to_string()))
             },
             500..=599 => {
-                let json: Value = response.json().await.unwrap_or_else(|_| Value::Null);
+                let json: Value = response.json().await.unwrap_or(Value::Null);
 
                 let error_msg = json
                     .get("error")

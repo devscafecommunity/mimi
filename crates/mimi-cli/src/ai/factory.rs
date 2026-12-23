@@ -61,9 +61,8 @@ impl AdapterFactory {
 
     async fn load_priority() -> AdapterResult<AdapterPriority> {
         if Path::new("adapters.toml").exists() {
-            match AdapterPriority::from_file("adapters.toml").await {
-                Ok(priority) => return Ok(priority),
-                Err(_) => {},
+            if let Ok(priority) = AdapterPriority::from_file("adapters.toml").await {
+                return Ok(priority);
             }
         }
 
@@ -147,7 +146,6 @@ mod tests {
     fn test_factory_with_priority() {
         let priority = vec!["ollama".to_string(), "gemini".to_string()];
         let _factory = AdapterFactory::with_priority(priority);
-        assert!(true);
     }
 
     #[tokio::test]

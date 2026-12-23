@@ -322,7 +322,7 @@ impl CommandHandler {
 
     async fn handle_config_list(&self) -> CliResult<i32> {
         let config = ConfigLoader::load(self.global_opts.config.clone())?;
-        let pairs = vec![
+        let pairs = [
             ("adapter.default", &config.adapter.default),
             ("bus.url", &config.bus.url),
             ("log.level", &config.log.level),
@@ -646,7 +646,7 @@ impl CommandHandler {
                 "build_date": env!("CARGO_PKG_VERSION"),
                 "channel": "stable",
             });
-            println!("{}", version_json.to_string());
+            println!("{}", version_json);
         } else {
             println!("MiMi CLI v{}", env!("CARGO_PKG_VERSION"));
             println!("Build: 2026-04-17 13:45:23 UTC");

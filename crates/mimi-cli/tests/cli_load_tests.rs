@@ -547,7 +547,7 @@ fn test_auth_policy_registry_size() -> Result<(), String> {
 
     // Verify all identities can be checked without errors
     let mut error_count = 0;
-    for (_idx, identity) in identities.iter().enumerate() {
+    for identity in identities.iter() {
         if auth_manager
             .check_permission(identity, "query", "read")
             .is_err()

@@ -1,6 +1,6 @@
 use mimi_cli::ai::{
-    AdapterCapabilities, AdapterConfig, AdapterInitParams, AdapterRegistry, AiAdapter, AiRequest,
-    AiResponse, SharedAdapter,
+    AdapterCapabilities, AdapterInitParams, AdapterRegistry, AiAdapter, AiRequest, AiResponse,
+    SharedAdapter,
 };
 use std::sync::Arc;
 use tokio::sync::Mutex;

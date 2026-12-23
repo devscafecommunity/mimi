@@ -128,9 +128,8 @@ async fn test_websocket_multiple_streaming_connections() {
 
     let mut success_count = 0;
     for handle in handles {
-        match handle.await {
-            Ok(Ok(_)) => success_count += 1,
-            _ => {},
+        if let Ok(Ok(_)) = handle.await {
+            success_count += 1;
         }
     }
 

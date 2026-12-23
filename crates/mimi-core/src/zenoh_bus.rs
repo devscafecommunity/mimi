@@ -5,7 +5,9 @@ use anyhow::Context;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
-use tracing::{debug, info, warn};
+#[cfg(not(feature = "zenoh-bus"))]
+use tracing::warn;
+use tracing::{debug, info};
 
 use crate::message::TaskMessage;
 use crate::state_machine::MimiState;
@@ -55,9 +57,7 @@ impl ZenohConfig {
 }
 
 pub struct ZenohBusAdapter {
-    config: ZenohConfig,
     task_key_expr: String,
-    state_key_expr: String,
     #[cfg(feature = "zenoh-bus")]
     session: Option<zenoh::Session>,
 }
@@ -80,12 +80,10 @@ impl ZenohBusAdapter {
                 mode = %config.mode,
                 "Zenoh session open (native)"
             );
-            return Ok(Self {
-                config,
+            Ok(Self {
                 task_key_expr: "mimi/tasks/**".to_string(),
-                state_key_expr: "mimi/state/**".to_string(),
                 session: Some(session),
-            });
+            })
         }
 
         #[cfg(not(feature = "zenoh-bus"))]
@@ -101,9 +99,7 @@ impl ZenohBusAdapter {
                 config.mode
             );
             Ok(Self {
-                config,
                 task_key_expr: "mimi/tasks/**".to_string(),
-                state_key_expr: "mimi/state/**".to_string(),
             })
         }
     }
@@ -190,8 +186,8 @@ impl ZenohBusAdapter {
         }
 
         debug!(
-            "Published state change (mock): {:?} -> {:?} on key: {}",
-            from_state, to_state, key
+            "Published state change (mock): {} -> {} at {} on key: {}",
+            state_msg.from_state, state_msg.to_state, state_msg.timestamp, key
         );
         Ok(())
     }
@@ -301,15 +297,9 @@ mod tests {
             .await
             .expect("Failed to subscribe");
 
-        match timeout(Duration::from_millis(100), rx.recv()).await {
-            Ok(None) => {
-                assert!(true);
-            },
-            Ok(Some(_)) => panic!("Unexpected task received"),
-            Err(_) => {
-                assert!(true);
-            },
-        }
+        // A closed channel or a timeout are both fine; a delivered task is not.
+        let received = timeout(Duration::from_millis(100), rx.recv()).await;
+        assert!(!matches!(received, Ok(Some(_))), "Unexpected task received");
     }
 
     #[tokio::test]

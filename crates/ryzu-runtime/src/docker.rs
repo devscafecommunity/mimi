@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::cgroup::{violation_from_stats, ResourceViolation};
-use crate::config::{ResourceLimits, SkillRunRequest, SkillRunResult, SkillRunStatus};
+use crate::config::{SkillRunRequest, SkillRunResult, SkillRunStatus};
 use crate::heartbeat::{watch_heartbeat_loss, HeartbeatConfig};
 use crate::lifecycle::RestartPolicy;
 use crate::runtime::SkillRuntime;

@@ -74,11 +74,7 @@ pub async fn run_bollard_skill_supervised(
         timeout,
         Some(container_id.clone()),
         ctx,
-        || async {
-            rt.finish_skill_container(&container_id, &request)
-                .await
-                .map_err(anyhow::Error::from)
-        },
+        || async { rt.finish_skill_container(&container_id, &request).await },
     )
     .await
 }
@@ -118,7 +114,7 @@ pub async fn kill_containers_for_expired(expired: &[ExpiredTask]) -> Result<usiz
                 }
             }
         }
-        return Ok(killed);
+        Ok(killed)
     }
 
     #[cfg(not(feature = "docker-kill"))]
@@ -136,6 +132,13 @@ pub async fn kill_containers_for_expired(expired: &[ExpiredTask]) -> Result<usiz
         }
         Ok(0)
     }
+}
+
+pub fn expired_container_ids(expired: &[ExpiredTask]) -> Vec<String> {
+    expired
+        .iter()
+        .filter_map(|t| t.container_id.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -168,11 +171,4 @@ mod tests {
         let killed = intervene_expired_containers(&mut wd).await.expect("ok");
         assert_eq!(killed, 0);
     }
-}
-
-pub fn expired_container_ids(expired: &[ExpiredTask]) -> Vec<String> {
-    expired
-        .iter()
-        .filter_map(|t| t.container_id.clone())
-        .collect()
 }
