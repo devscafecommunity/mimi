@@ -40,7 +40,7 @@ docker compose -f docker-compose.yml up -d
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `ZENOH_ENDPOINT` | Yes | Zenoh router address |
+| `ZENOH_CONNECT` | No | Zenoh router locator, `tcp/zenoh:7447` in the compose network. Read with `ZENOH_MODE` when `MIMI_ZENOH=1`; a real session needs a build with the `zenoh-bus` feature |
 | `NEO4J_URI` | Yes | Bolt URI for Pandora |
 | `NEO4J_USER` / `NEO4J_PASSWORD` | Yes | Neo4j credentials |
 | `REDIS_URL` | Yes | Redis with password |

@@ -4,7 +4,7 @@
 
 | Service | Check |
 |---------|--------|
-| Zenoh | HTTP `GET /info` on 7447 |
+| Zenoh | TCP connect on 7447 (`nc -z`) |
 | Neo4j | HTTP 7474 |
 | Redis | `redis-cli incr ping` |
 | mimi-core | `/app/mimi --version` |

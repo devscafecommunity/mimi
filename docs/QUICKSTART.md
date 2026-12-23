@@ -52,7 +52,7 @@ Services:
 
 | Service | Ports | Purpose |
 |---------|-------|---------|
-| Zenoh | 7447–7449 | Message bus |
+| Zenoh | 7447 | Message bus |
 | Neo4j | 7474, 7687 | Graph memory (Pandora) |
 | Redis | 6379 | Cache |
 
