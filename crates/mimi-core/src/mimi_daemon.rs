@@ -14,6 +14,25 @@ use crate::pandora_integration::{
 };
 use crate::state_machine::StateManager;
 
+/// Resolves when the process is asked to stop: Ctrl-C on every platform, and SIGTERM on
+/// Unix, which is what `docker stop`, Kubernetes and systemd send.
+#[cfg(unix)]
+pub async fn shutdown_requested() -> std::io::Result<()> {
+    use signal::unix::SignalKind;
+
+    let mut terminate = signal::unix::signal(SignalKind::terminate())?;
+    tokio::select! {
+        interrupted = signal::ctrl_c() => interrupted,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+/// Resolves when the process is asked to stop (Ctrl-C).
+#[cfg(not(unix))]
+pub async fn shutdown_requested() -> std::io::Result<()> {
+    signal::ctrl_c().await
+}
+
 /// Run maintenance loops until SIGINT / SIGTERM.
 pub async fn run_daemon() -> Result<()> {
     std::env::set_var("MIMI_DAEMON", "1");
@@ -41,7 +60,7 @@ pub async fn run_daemon() -> Result<()> {
         zenoh.is_some()
     );
 
-    signal::ctrl_c().await?;
+    shutdown_requested().await?;
     info!("MiMi daemon shutdown requested");
     let _ = shutdown.send(true);
     flush_loop.stop().await;
