@@ -1,6 +1,6 @@
 use crate::ai::{
     adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_chain,
-    resolve_adapter_config, stream_ai_with_fallback, AdapterError,
+    resolve_adapter_config, stream_ai_with_fallback, AdapterError, AdapterResult,
 };
 use std::io::{IsTerminal, Write};
 use std::sync::Arc;
@@ -51,6 +51,18 @@ impl StreamChoice {
             Self::Auto => stdout_is_terminal,
         };
         wanted && matches!(output, OutputFormat::Text)
+    }
+}
+
+/// One line of `debug adapter-test`. Embeddings are optional, so their absence is
+/// reported and does not fail the test of the adapter.
+fn embedding_report(outcome: &AdapterResult<Vec<Vec<f32>>>) -> String {
+    match outcome {
+        Ok(vectors) => format!(
+            "Embeddings OK: {} dimensions",
+            vectors.first().map_or(0, Vec::len)
+        ),
+        Err(error) => format!("Embeddings unavailable: {error}"),
     }
 }
 
@@ -590,6 +602,9 @@ impl CommandHandler {
             ))
         );
         println!("{}", response.content);
+
+        let embedding = shared.lock().await.embed(&["ready".to_string()]).await;
+        println!("{}", embedding_report(&embedding));
         Ok(EXIT_SUCCESS)
     }
 
@@ -797,6 +812,21 @@ impl CommandHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_embedding_report_gives_the_size_or_the_reason() {
+        let found = embedding_report(&Ok(vec![vec![0.0; 768]]));
+        assert_eq!(found, "Embeddings OK: 768 dimensions");
+
+        let missing = embedding_report(&Err(AdapterError::Unsupported {
+            adapter: "gemini".to_string(),
+            feature: "embeddings",
+        }));
+        assert_eq!(
+            missing,
+            "Embeddings unavailable: gemini does not support embeddings"
+        );
+    }
 
     #[test]
     fn test_flags_decide_the_stream_choice() {

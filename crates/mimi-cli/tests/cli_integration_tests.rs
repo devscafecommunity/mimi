@@ -104,11 +104,13 @@ fn answer(
     seen.lock().unwrap().push(format!("{request_line}\n{body}"));
 
     let is_chat = request_line.contains("/api/chat");
+    let is_embed = request_line.contains("/api/embed");
     let wants_stream = body.contains(r#""stream":true"#);
-    let (status, payload) = match (is_chat, wants_stream) {
-        (true, true) => (chat_status, stream),
-        (true, false) => (chat_status, chat),
-        (false, _) => ("200 OK", r#"{"models":[]}"#),
+    let (status, payload) = match (is_chat, is_embed, wants_stream) {
+        (true, _, true) => (chat_status, stream),
+        (true, _, false) => (chat_status, chat),
+        (_, true, _) => ("200 OK", r#"{"embeddings":[[0.25,0.5,0.75]]}"#),
+        _ => ("200 OK", r#"{"models":[]}"#),
     };
     write!(
         connection,
@@ -235,6 +237,37 @@ fn test_query_stream_is_ignored_for_structured_output() {
     let document: serde_json::Value =
         serde_json::from_slice(&output).expect("stdout should be one JSON document");
     assert_eq!(document["content"], "pong from the mock model");
+}
+
+#[test]
+fn test_adapter_test_checks_chat_and_embeddings() {
+    let ollama = MockOllama::start("ready");
+
+    Command::cargo_bin("mimi")
+        .unwrap()
+        .args(["debug", "adapter-test", "ollama"])
+        .env("MIMI_ADAPTER_TYPE", "ollama")
+        .env("MIMI_ADAPTER_ENDPOINT", &ollama.url)
+        .env("OLLAMA_MODEL", "mock-model")
+        .env("OLLAMA_EMBED_MODEL", "mock-embedding-model")
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("mock-model")
+                .and(predicate::str::contains("Embeddings OK: 3 dimensions")),
+        );
+
+    let embeds: Vec<String> = ollama
+        .requests()
+        .into_iter()
+        .filter(|request| request.starts_with("POST /api/embed"))
+        .collect();
+    assert_eq!(embeds.len(), 1, "expected one embed call, got {embeds:?}");
+    assert!(
+        embeds[0].contains("mock-embedding-model") && embeds[0].contains(r#""input":["ready"]"#),
+        "model and input should reach the backend: {}",
+        embeds[0]
+    );
 }
 
 #[test]

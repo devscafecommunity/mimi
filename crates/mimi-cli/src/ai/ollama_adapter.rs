@@ -102,7 +102,9 @@ fn build_client(
     endpoint: String,
     timeout_ms: u64,
 ) -> AdapterResult<OllamaClient> {
-    let options = OllamaRuntimeOptions::from_env(OllamaMode::for_endpoint(&endpoint));
+    let mode = OllamaMode::for_endpoint(&endpoint);
+    let options = OllamaRuntimeOptions::from_env(mode);
+    let embedding_model = mode.embedding_model(|key| std::env::var(key).ok());
 
     let client = match api_key.filter(|key| !key.is_empty()) {
         Some(key) => OllamaClient::new_cloud(key.to_string(), endpoint, timeout_ms),
@@ -110,7 +112,11 @@ fn build_client(
     };
 
     client
-        .map(|client| client.with_options(options))
+        .map(|client| {
+            client
+                .with_options(options)
+                .with_embedding_model(embedding_model)
+        })
         .map_err(|e| AdapterError::InitializationError(e.to_string()))
 }
 
@@ -155,6 +161,22 @@ impl AiAdapter for OllamaAdapter {
             .invoke_streaming(self.ollama_request(request), on_text)
             .await?;
         Ok(response.into())
+    }
+
+    async fn invoke_structured(
+        &self,
+        request: AiRequest,
+        schema: &serde_json::Value,
+    ) -> AdapterResult<serde_json::Value> {
+        let client = self.get_or_create_client().await?;
+        Ok(client
+            .invoke_structured(self.ollama_request(request), schema)
+            .await?)
+    }
+
+    async fn embed(&self, inputs: &[String]) -> AdapterResult<Vec<Vec<f32>>> {
+        let client = self.get_or_create_client().await?;
+        Ok(client.embed(inputs).await?)
     }
 
     async fn capabilities(&self) -> AdapterResult<AdapterCapabilities> {

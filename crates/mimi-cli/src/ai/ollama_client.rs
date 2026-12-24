@@ -47,6 +47,8 @@ pub struct OllamaProfile {
     /// Context window requested per call; `None` leaves it to the server.
     pub num_ctx: Option<u32>,
     pub think: ThinkMode,
+    /// Model behind [`OllamaClient::embed`]; `None` when the profile has no default.
+    pub embedding_model: Option<&'static str>,
 }
 
 /// Sized for an 8 GB GPU shared with a desktop session: the model stays fully on
@@ -59,6 +61,9 @@ static LOCAL_PROFILE: OllamaProfile = OllamaProfile {
     num_ctx: Some(8192),
     // Thinking turns a sub-second answer into tens of seconds on a small GPU.
     think: ThinkMode::Off,
+    // Multilingual, 768 dimensions, and small enough to stay on the GPU next to the
+    // chat model. It reads at most 2048 tokens per text.
+    embedding_model: Some("embeddinggemma:300m-qat-q8_0"),
 };
 
 static CLOUD_PROFILE: OllamaProfile = OllamaProfile {
@@ -67,6 +72,7 @@ static CLOUD_PROFILE: OllamaProfile = OllamaProfile {
     timeout_ms: 60_000,
     num_ctx: None,
     think: ThinkMode::ModelDefault,
+    embedding_model: None,
 };
 
 impl OllamaMode {
@@ -100,6 +106,15 @@ impl OllamaMode {
             Self::Local => format!("run `ollama pull {model}`"),
             Self::Cloud => "list available models at https://ollama.com/api/tags".to_string(),
         }
+    }
+
+    /// The embedding model for this mode: `OLLAMA_EMBED_MODEL` when set, else the
+    /// profile's own.
+    pub fn embedding_model(self, lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+        lookup("OLLAMA_EMBED_MODEL")
+            .map(|raw| raw.trim().to_string())
+            .filter(|model| !model.is_empty())
+            .or_else(|| self.profile().embedding_model.map(str::to_string))
     }
 
     fn unreachable_hint(self) -> &'static str {
@@ -165,6 +180,9 @@ impl OllamaRuntimeOptions {
     }
 }
 
+const CHAT_PATH: &str = "/api/chat";
+const EMBED_PATH: &str = "/api/embed";
+
 /// Low-level Ollama API client supporting both local and cloud modes
 #[derive(Clone)]
 pub struct OllamaClient {
@@ -174,6 +192,7 @@ pub struct OllamaClient {
     mode: OllamaMode,
     timeout: Duration,
     options: OllamaRuntimeOptions,
+    embedding_model: Option<String>,
 }
 
 #[derive(Error, Debug)]
@@ -250,9 +269,12 @@ impl OllamaClient {
             .build()
             .map_err(|e| OllamaClientError::RequestFailed(e.to_string()))?;
 
+        let profile = OllamaMode::for_endpoint(&endpoint).profile();
+
         Ok(OllamaClient {
             client,
             options: OllamaRuntimeOptions::for_mode(OllamaMode::for_endpoint(&endpoint)),
+            embedding_model: profile.embedding_model.map(str::to_string),
             endpoint,
             api_key,
             mode,
@@ -266,6 +288,12 @@ impl OllamaClient {
         self
     }
 
+    /// Replace the model used by [`embed`](Self::embed).
+    pub fn with_embedding_model(mut self, model: Option<String>) -> Self {
+        self.embedding_model = model;
+        self
+    }
+
     /// Send a request to Ollama API and get response
     pub async fn invoke(
         &self,
@@ -273,14 +301,41 @@ impl OllamaClient {
     ) -> Result<OllamaResponse, OllamaClientError> {
         let body = chat_body(&request, &self.options);
 
-        let json: Value = self
-            .post_chat(&body, &request.model)
-            .await?
-            .json()
-            .await
-            .map_err(|e| OllamaClientError::ParseError(e.to_string()))?;
-
+        let json = self.post_json(CHAT_PATH, &body, &request.model).await?;
         self.parse_response(&json, &request.model)
+    }
+
+    /// Ask for an answer that is a JSON document following `schema` (a JSON Schema).
+    ///
+    /// A local server constrains the model to the schema. Ollama Cloud does not, so
+    /// there the result is only guaranteed to be JSON.
+    pub async fn invoke_structured(
+        &self,
+        request: OllamaRequest,
+        schema: &Value,
+    ) -> Result<Value, OllamaClientError> {
+        let mut body = chat_body(&request, &self.options);
+        body["format"] = schema.clone();
+
+        let json = self.post_json(CHAT_PATH, &body, &request.model).await?;
+        let answer = self.parse_response(&json, &request.model)?;
+        parse_structured(&answer.text)
+    }
+
+    /// One embedding vector per input text, in the same order.
+    pub async fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, OllamaClientError> {
+        let model = self.embedding_model.as_deref().ok_or_else(|| {
+            OllamaClientError::InvalidRequest(
+                "no embedding model is configured: set OLLAMA_EMBED_MODEL".to_string(),
+            )
+        })?;
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let body = json!({ "model": model, "input": inputs });
+        let json = self.post_json(EMBED_PATH, &body, model).await?;
+        parse_embeddings(&json, inputs.len())
     }
 
     /// Like [`invoke`](Self::invoke), but hands the answer to `on_text` in pieces while
@@ -293,7 +348,7 @@ impl OllamaClient {
         let mut body = chat_body(&request, &self.options);
         body["stream"] = json!(true);
 
-        let mut response = self.post_chat(&body, &request.model).await?;
+        let mut response = self.post(CHAT_PATH, &body, &request.model).await?;
         let mut answer = ChatStream::default();
         let mut deliver = |text: String| {
             if !text.is_empty() {
@@ -314,10 +369,29 @@ impl OllamaClient {
         answer.finish(&request.model)
     }
 
-    /// POST to `/api/chat`; anything but a 200 becomes an error.
-    async fn post_chat(&self, body: &Value, model: &str) -> Result<Response, OllamaClientError> {
+    /// POST `body` to `path` and read the answer as JSON.
+    async fn post_json(
+        &self,
+        path: &str,
+        body: &Value,
+        model: &str,
+    ) -> Result<Value, OllamaClientError> {
+        self.post(path, body, model)
+            .await?
+            .json()
+            .await
+            .map_err(|e| OllamaClientError::ParseError(e.to_string()))
+    }
+
+    /// POST `body` to `path`; anything but a 200 becomes an error about `model`.
+    async fn post(
+        &self,
+        path: &str,
+        body: &Value,
+        model: &str,
+    ) -> Result<Response, OllamaClientError> {
         let response = self
-            .authorised(self.client.post(format!("{}/api/chat", self.endpoint)))
+            .authorised(self.client.post(format!("{}{}", self.endpoint, path)))
             .json(body)
             .send()
             .await
@@ -492,6 +566,35 @@ impl ChatStream {
             tokens_used: self.tokens_used,
         })
     }
+}
+
+/// The JSON document a structured request was answered with.
+fn parse_structured(text: &str) -> Result<Value, OllamaClientError> {
+    serde_json::from_str(text).map_err(|e| {
+        let start: String = text.chars().take(80).collect();
+        OllamaClientError::ParseError(format!(
+            "the model did not answer with JSON ({e}); it began with {start:?}"
+        ))
+    })
+}
+
+/// The vectors of an `/api/embed` answer, which must hold one per input.
+fn parse_embeddings(json: &Value, expected: usize) -> Result<Vec<Vec<f32>>, OllamaClientError> {
+    let vectors: Vec<Vec<f32>> = json
+        .get("embeddings")
+        .cloned()
+        .ok_or_else(|| OllamaClientError::ParseError("no embeddings in response".to_string()))
+        .and_then(|value| {
+            serde_json::from_value(value).map_err(|e| OllamaClientError::ParseError(e.to_string()))
+        })?;
+
+    if vectors.len() != expected {
+        return Err(OllamaClientError::ParseError(format!(
+            "asked for {expected} embeddings, got {}",
+            vectors.len()
+        )));
+    }
+    Ok(vectors)
 }
 
 /// Prompt plus completion tokens; zero when the server leaves usage out.
@@ -936,5 +1039,81 @@ mod tests {
 
         assert_eq!(stream.push(thinking.as_bytes()).unwrap(), "");
         assert_eq!(stream.push(piece("42").as_bytes()).unwrap(), "42");
+    }
+
+    #[test]
+    fn test_embedding_model_comes_from_the_environment_or_the_profile() {
+        let unset = |_: &str| None;
+        let custom = |key: &str| (key == "OLLAMA_EMBED_MODEL").then(|| " bge-m3 ".to_string());
+        let blank = |key: &str| (key == "OLLAMA_EMBED_MODEL").then(|| "  ".to_string());
+
+        assert_eq!(
+            OllamaMode::Local.embedding_model(unset).as_deref(),
+            LOCAL_PROFILE.embedding_model
+        );
+        assert_eq!(
+            OllamaMode::Local.embedding_model(custom).as_deref(),
+            Some("bge-m3")
+        );
+        assert_eq!(
+            OllamaMode::Local.embedding_model(blank).as_deref(),
+            LOCAL_PROFILE.embedding_model
+        );
+        assert_eq!(OllamaMode::Cloud.embedding_model(unset), None);
+        assert_eq!(
+            OllamaMode::Cloud.embedding_model(custom).as_deref(),
+            Some("bge-m3")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_embed_without_a_model_says_how_to_configure_one() {
+        let client = OllamaClient::new_local("http://localhost:11434".to_string(), 5000)
+            .unwrap()
+            .with_embedding_model(None);
+
+        let error = client.embed(&["text".to_string()]).await.unwrap_err();
+
+        assert!(
+            matches!(error, OllamaClientError::InvalidRequest(message) if message.contains("OLLAMA_EMBED_MODEL"))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_embed_of_nothing_is_nothing_and_needs_no_server() {
+        let client = OllamaClient::new_local(closed_port_endpoint(), 5000).unwrap();
+
+        assert!(client.embed(&[]).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_embeddings_are_parsed_one_per_input() {
+        let answer = json!({ "model": "m", "embeddings": [[0.5, -0.25], [1.0, 0.0]] });
+
+        assert_eq!(
+            parse_embeddings(&answer, 2).unwrap(),
+            [vec![0.5, -0.25], vec![1.0, 0.0]]
+        );
+        assert!(matches!(
+            parse_embeddings(&answer, 3),
+            Err(OllamaClientError::ParseError(message)) if message.contains("asked for 3")
+        ));
+        assert!(matches!(
+            parse_embeddings(&json!({ "error": "x" }), 1),
+            Err(OllamaClientError::ParseError(_))
+        ));
+    }
+
+    #[test]
+    fn test_structured_answer_must_be_json() {
+        assert_eq!(
+            parse_structured(r#"{"intent":"query","confidence":0.9}"#).unwrap(),
+            json!({ "intent": "query", "confidence": 0.9 })
+        );
+
+        let error = parse_structured("Sure! Here is the JSON you asked for").unwrap_err();
+        assert!(
+            matches!(error, OllamaClientError::ParseError(message) if message.contains("Sure! Here is"))
+        );
     }
 }

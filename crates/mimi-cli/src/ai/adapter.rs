@@ -1,4 +1,4 @@
-use super::error::AdapterResult;
+use super::error::{AdapterError, AdapterResult};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -67,6 +67,26 @@ pub trait AiAdapter: Send + Sync {
         Ok(response)
     }
 
+    /// Ask for an answer that is a JSON document following `schema` (a JSON Schema).
+    async fn invoke_structured(
+        &self,
+        _request: AiRequest,
+        _schema: &serde_json::Value,
+    ) -> AdapterResult<serde_json::Value> {
+        Err(AdapterError::Unsupported {
+            adapter: self.adapter_name(),
+            feature: "structured output",
+        })
+    }
+
+    /// One embedding vector per input text, in the same order.
+    async fn embed(&self, _inputs: &[String]) -> AdapterResult<Vec<Vec<f32>>> {
+        Err(AdapterError::Unsupported {
+            adapter: self.adapter_name(),
+            feature: "embeddings",
+        })
+    }
+
     /// Health check - verify adapter is functioning
     async fn health_check(&self) -> AdapterResult<()>;
 
@@ -83,7 +103,6 @@ pub type SharedAdapter = Arc<Mutex<dyn AiAdapter>>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::AdapterError;
 
     /// Implements only what the trait requires.
     struct WholeAnswers;
@@ -142,5 +161,20 @@ mod tests {
 
         assert_eq!(pieces, ["answer to ping"]);
         assert_eq!(response.content, "answer to ping");
+    }
+
+    #[tokio::test]
+    async fn optional_abilities_are_refused_by_name_when_a_backend_lacks_them() {
+        let structured = WholeAnswers
+            .invoke_structured(request(), &serde_json::json!({ "type": "object" }))
+            .await
+            .unwrap_err();
+        let embedding = WholeAnswers.embed(&["text".to_string()]).await.unwrap_err();
+
+        assert_eq!(
+            structured.to_string(),
+            "whole does not support structured output"
+        );
+        assert_eq!(embedding.to_string(), "whole does not support embeddings");
     }
 }

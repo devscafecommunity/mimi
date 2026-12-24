@@ -5,6 +5,7 @@
 //!
 //! ```bash
 //! ollama pull qwen3.5:4b-q4_K_M
+//! ollama pull embeddinggemma:300m-qat-q8_0
 //! cargo test -p mimi-cli --test ai_ollama_local_live -- --ignored
 //! ```
 
@@ -89,4 +90,64 @@ async fn local_model_streams_its_answer_in_pieces() {
     assert!(pieces.len() > 1, "expected several pieces, got {pieces:?}");
     assert_eq!(pieces.concat(), response.content);
     assert!(response.tokens_used > 0, "token usage should be reported");
+}
+
+#[tokio::test]
+#[ignore = "needs a local Ollama server with the default model pulled"]
+async fn local_model_answers_in_the_requested_json_shape() {
+    let adapter = OllamaAdapter::new(local_config(OllamaMode::Local.profile().model));
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "intent": { "type": "string", "enum": ["question", "command", "smalltalk"] },
+            "language": { "type": "string", "enum": ["pt", "en"] }
+        },
+        "required": ["intent", "language"]
+    });
+
+    let answer = adapter
+        .invoke_structured(
+            request(
+                "Classify this message: \"Apaga os ficheiros temporários da pasta build.\"",
+                None,
+            ),
+            &schema,
+        )
+        .await
+        .expect("local model responds with JSON");
+
+    assert_eq!(answer["intent"], "command", "answer: {answer}");
+    assert_eq!(answer["language"], "pt", "answer: {answer}");
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let norm = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    dot / (norm(a) * norm(b))
+}
+
+#[tokio::test]
+#[ignore = "needs a local Ollama server with the default embedding model pulled"]
+async fn local_embeddings_place_a_question_next_to_its_answer_across_languages() {
+    let adapter = OllamaAdapter::new(local_config(OllamaMode::Local.profile().model));
+    let texts = [
+        "Em que porta está o Bolt?",
+        "Neo4j accepts Bolt connections on port 7687.",
+        "A receita do bacalhau à Brás leva batata palha, ovos e azeitonas.",
+    ]
+    .map(str::to_string);
+
+    let vectors = adapter
+        .embed(&texts)
+        .await
+        .expect("embedding model responds");
+
+    let [question, answer, unrelated] = vectors.as_slice() else {
+        panic!("expected three vectors, got {}", vectors.len());
+    };
+    assert_eq!(question.len(), 768);
+    assert!(
+        cosine(question, answer) > cosine(question, unrelated),
+        "the answer should be closer to the question than the recipe"
+    );
 }
