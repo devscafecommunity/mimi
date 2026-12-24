@@ -73,6 +73,8 @@ cargo run -p mimi-cli -- repl
 
 `repl` opens a conversation with the model: type a message, `.help` for the commands, `.exit` to leave ([details](./M1.4.3-REPL-IMPLEMENTATION.md)).
 
+`cargo run -p mimi-desktop` opens the same conversation in a window ([details](./DESKTOP.md)).
+
 With Neo4j running, MiMi remembers what it is told and uses it in later answers ([details](./MEMORY.md)):
 
 ```bash

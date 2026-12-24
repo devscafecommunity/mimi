@@ -31,6 +31,7 @@ Comprehensive documentation for the MiMi project.
 
 ## M2 Pandora
 
+- [DESKTOP.md](./DESKTOP.md) — the desktop app: a conversation with the model in a window
 - [MEMORY.md](./MEMORY.md) — memories: `mimi memory`, recall in prompts, measurements
 - [M2.1-NEO4J-SCHEMA.md](./M2.1-NEO4J-SCHEMA.md) — graph model, DDL, seed
 - [M3.1-DOCKER-ISOLATION.md](./M3.1-DOCKER-ISOLATION.md) — skill worker containers (Ryzu)
