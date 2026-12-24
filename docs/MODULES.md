@@ -175,6 +175,17 @@ Versions MiMi speaks: 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11
 - A module is started for each command, so it keeps no state between commands.
 - The Docker image has `mimi` only: no `modules/` folder and no Python.
 
+## Modules shipped with MiMi
+
+- `modules/example`: says a text back, adds two numbers. The one to copy to write a
+  module of your own.
+- `modules/mindustry`: reads a running [Mindustry](https://mindustrygame.github.io/)
+  game's state and talks in its chat, through the
+  [`mimi-gateway`](https://github.com/LyeZinho/mindustry-ia-inteface-mod) mod — the
+  game side has to be running separately, with that mod loaded. Its own
+  `modules/mindustry/README.md` has the setup. Reading and talking only: nothing here
+  builds, moves a unit, or decides anything yet.
+
 ## Tested with
 
 - The example module in Python and in Rust, the Rust one also started as a legacy server.

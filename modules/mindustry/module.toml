@@ -1,0 +1,14 @@
+# The Mindustry module: reads the game state and talks in the game chat, through
+# the mimi-gateway mod (https://github.com/LyeZinho/mindustry-ia-inteface-mod).
+#
+# Start a dedicated server or the game with the mimi-gateway mod loaded first; this
+# module only speaks to a mod that is already listening.
+
+description = "Reads the Mindustry game state (mimi-gateway mod) and talks in its chat"
+command = ["python3", "server.py"]
+
+# Where the mod listens. Override here if it runs elsewhere, or if its own
+# `mimi_port.txt` picked another port.
+[env]
+MINDUSTRY_HOST = "127.0.0.1"
+MINDUSTRY_PORT = "9000"
