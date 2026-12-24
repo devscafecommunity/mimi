@@ -266,7 +266,8 @@ Thumbs.db
 node_modules/
 package-lock.json
 yarn.lock
-.cargo/
+.cargo/*
+!.cargo/config.toml
 
 # Logs
 logs/

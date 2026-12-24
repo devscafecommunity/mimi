@@ -1,0 +1,199 @@
+//! What answers in the window: MiMi's models and memories, behind a trait so the
+//! window can be driven in tests without them.
+
+use std::sync::Arc;
+
+use iced::futures::channel::mpsc;
+use iced::futures::future::BoxFuture;
+use iced::futures::stream::{self, BoxStream};
+use iced::futures::{FutureExt, StreamExt};
+use mimi_cli::ai::{
+    resolve_adapter_chain, stream_ai_with_fallback, AdapterConfig, AdapterFactory, AiRequest,
+    Exchange,
+};
+use mimi_cli::loader::ConfigLoader;
+use mimi_cli::memory::{self, RecallSettings};
+use mimi_cli::repl::Conversation;
+use mimi_core::{circuit_breakers, PandoraClient};
+use tokio::sync::OnceCell;
+
+/// A message to answer, with the conversation it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub message: String,
+    /// What was said before, oldest first.
+    pub history: Vec<Exchange>,
+}
+
+/// What happens while a turn is answered. The last event is `Done` or `Failed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The next piece of the answer.
+    Piece(String),
+    /// The answer is complete.
+    Done {
+        /// Tokens of the whole request, history included, by the server's count.
+        tokens_used: u32,
+        /// Tokens the conversation may take before its oldest part is forgotten.
+        budget: u32,
+    },
+    /// No answer, or no more of it, with the reason.
+    Failed(String),
+}
+
+/// What the window shows about the model and the memories.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// The model and where it runs.
+    pub model: String,
+    /// Why the model server cannot be asked, when it cannot.
+    pub trouble: Option<String>,
+    pub memory: String,
+}
+
+pub trait Brain: Send + Sync + 'static {
+    fn status(&self) -> BoxFuture<'static, Status>;
+
+    /// Answers `turn`, piece by piece.
+    fn answer(&self, turn: Turn) -> BoxStream<'static, Event>;
+}
+
+/// The models and memories the `mimi` command uses, configured the same way.
+#[derive(Clone)]
+pub struct Mimi {
+    /// Where memories are kept. Opened with the first turn or status that needs it.
+    pandora: Arc<OnceCell<PandoraClient>>,
+    recall: RecallSettings,
+}
+
+impl Mimi {
+    pub fn from_env() -> Self {
+        Mimi {
+            pandora: Arc::default(),
+            recall: RecallSettings::from_env(),
+        }
+    }
+
+    async fn pandora(&self) -> Result<&PandoraClient, String> {
+        self.pandora
+            .get_or_try_init(PandoraClient::new)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn check(&self) -> Status {
+        let adapters = match adapters() {
+            Ok(adapters) => adapters,
+            Err(trouble) => return Status::unconfigured(trouble),
+        };
+        let Some(primary) = adapters.first() else {
+            return Status::unconfigured("no AI adapter is configured".to_string());
+        };
+
+        Status {
+            model: primary.described(),
+            trouble: health(primary).await.err(),
+            memory: self.memory(&adapters).await,
+        }
+    }
+
+    /// One line about the memories. Switched off, the graph is not even looked for.
+    async fn memory(&self, adapters: &[AdapterConfig]) -> String {
+        if !self.recall.enabled {
+            return memory::switched_off();
+        }
+        match self.pandora().await {
+            Ok(pandora) => memory::status_line(pandora, adapters, self.recall).await,
+            Err(trouble) => format!("unavailable: {trouble}"),
+        }
+    }
+
+    /// Streams the answer into `pieces` and returns how the turn ended.
+    async fn respond(&self, turn: Turn, pieces: &mpsc::UnboundedSender<Event>) -> Event {
+        let adapters = match adapters() {
+            Ok(adapters) => adapters,
+            Err(trouble) => return Event::Failed(trouble),
+        };
+        let request = AiRequest {
+            history: turn.history,
+            system_context: self.remembered(&adapters, &turn.message).await,
+            ..AiRequest::new(turn.message)
+        };
+
+        let mut on_text = |text: &str| {
+            // The window closing mid-answer leaves nobody to tell.
+            let _ = pieces.unbounded_send(Event::Piece(text.to_string()));
+        };
+        let answered =
+            stream_ai_with_fallback(&circuit_breakers().ai, &adapters, request, &mut on_text).await;
+        match answered {
+            Ok(response) => Event::Done {
+                tokens_used: response.tokens_used,
+                budget: Conversation::budget(&adapters),
+            },
+            Err(error) => Event::Failed(error.to_string()),
+        }
+    }
+
+    /// What the memories add to the prompt. Memories that cannot be consulted cost
+    /// the answer nothing but a warning in the log.
+    async fn remembered(&self, adapters: &[AdapterConfig], message: &str) -> Option<String> {
+        if !self.recall.enabled {
+            return None;
+        }
+        match self.pandora().await {
+            Ok(pandora) => memory::for_prompt(pandora, adapters, message, self.recall).await,
+            Err(trouble) => {
+                tracing::warn!("the memories were not consulted: {trouble}");
+                None
+            },
+        }
+    }
+}
+
+impl Status {
+    fn unconfigured(trouble: String) -> Self {
+        Status {
+            model: "no model".to_string(),
+            trouble: Some(trouble),
+            memory: "off".to_string(),
+        }
+    }
+}
+
+/// The adapters to ask, in order, as the configuration and the environment say now.
+fn adapters() -> Result<Vec<AdapterConfig>, String> {
+    let file = ConfigLoader::load(None).map_err(|error| error.to_string())?;
+    resolve_adapter_chain(&file).map_err(|error| error.to_string())
+}
+
+async fn health(adapter: &AdapterConfig) -> Result<(), String> {
+    let shared = AdapterFactory::create(adapter)
+        .await
+        .map_err(|error| error.to_string())?;
+    let guard = shared.lock().await;
+    guard
+        .health_check()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+impl Brain for Mimi {
+    fn status(&self) -> BoxFuture<'static, Status> {
+        let mimi = self.clone();
+        async move { mimi.check().await }.boxed()
+    }
+
+    fn answer(&self, turn: Turn) -> BoxStream<'static, Event> {
+        let mimi = self.clone();
+        let (pieces, events) = mpsc::unbounded();
+        // The end of the turn goes through the same channel as its pieces, so it
+        // arrives after them. The channel closes when the work is over.
+        let work = async move {
+            let ending = mimi.respond(turn, &pieces).await;
+            let _ = pieces.unbounded_send(ending);
+        };
+        let silent = stream::once(work).filter_map(|()| async { None });
+        stream::select(events, silent).boxed()
+    }
+}

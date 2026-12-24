@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/mimi-core", "crates/mimi-cli", "crates/ryzu-runtime"]
+members = [
+    "crates/mimi-core",
+    "crates/mimi-cli",
+    "crates/mimi-desktop",
+    "crates/ryzu-runtime",
+]
 resolver = "2"
 
 [workspace.package]
@@ -29,6 +34,8 @@ num_cpus = "1.16"
 tokio-test = "0.4"
 flatbuffers = "24.3"
 flatbuffers-build = "24.3"
+iced = { version = "0.14", features = ["tokio", "markdown"] }
+iced_test = "0.14"
 
 [profile.dev]
 opt-level = 0
