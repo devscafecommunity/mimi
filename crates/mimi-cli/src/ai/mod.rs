@@ -12,6 +12,7 @@ pub mod ollama_adapter;
 pub mod ollama_client;
 pub mod performance;
 pub mod performance_tracker;
+pub mod play;
 pub mod priority_config;
 pub mod prompt_templates;
 pub mod registry;
@@ -34,6 +35,7 @@ pub use health::AdapterHealth;
 pub use health_checker::HealthChecker;
 pub use ollama_adapter::OllamaAdapter;
 pub use performance_tracker::PerformanceTracker;
+pub use play::play_turn;
 pub use priority_config::AdapterPriority;
 pub use registry::AdapterRegistry;
 pub use runtime::{

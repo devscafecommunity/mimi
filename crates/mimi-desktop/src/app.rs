@@ -9,6 +9,7 @@ use mimi_cli::ai::Exchange;
 use mimi_cli::repl::Conversation;
 
 use crate::brain::{Brain, Event, Status, Turn};
+use crate::tools::PlayControl;
 use crate::{style, view};
 
 /// The scrolling list of messages.
@@ -40,6 +41,10 @@ pub enum Message {
     Link(markdown::Uri),
     /// A key was pressed while no widget wanted it.
     Key(keyboard::Event),
+    /// A moment to try another turn of play, if it is on and the last one is done.
+    PlayTick,
+    /// A turn of play finished, with the line to show for it.
+    PlayTurnDone(String),
 }
 
 /// One thing in the list of messages.
@@ -74,6 +79,8 @@ pub(crate) struct Note {
 pub(crate) enum NoteKind {
     Info,
     Trouble,
+    /// A turn of playing the game together, said on its own between messages.
+    Played,
 }
 
 impl Entry {
@@ -114,11 +121,20 @@ pub struct App {
     turns: u64,
     /// The entry whose text was copied last.
     pub(crate) copied: Option<usize>,
+    /// Whether the "play together" loop is on.
+    pub(crate) playing: bool,
+    /// A turn of play is running: a tick while this is set does not start another.
+    play_turn_in_flight: bool,
+    /// The game's host/port, when the conversation named one for the loop.
+    play_host: Option<String>,
+    play_port: Option<u16>,
 }
 
 const STOPPED: &str = "Stopped. The unfinished answer is not part of the conversation.";
 const EMPTY_ANSWER: &str = "The model returned an empty answer.";
 const LINK_COPIED: &str = "Link copied";
+/// How long between turns of play, while it is on.
+const PLAY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl App {
     /// A window on `brain` and the first tasks of its life. With an `opening` message
@@ -133,6 +149,10 @@ impl App {
             answering: None,
             turns: 0,
             copied: None,
+            playing: false,
+            play_turn_in_flight: false,
+            play_host: None,
+            play_port: None,
         };
         let opening = opening.map_or_else(Task::none, |text| Task::done(Message::Ask(text)));
         let first = Task::batch([app.check(), operation::focus(DRAFT), opening]);
@@ -180,15 +200,22 @@ impl App {
                 clipboard::write(uri.to_string())
             },
             Message::Key(_) => Task::none(),
+            Message::PlayTick => self.play_tick(),
+            Message::PlayTurnDone(text) => self.play_turn_done(text),
         }
     }
 
-    /// Escape is listened for only while there is an answer to stop.
+    /// Escape is listened for only while there is an answer to stop; a tick to try
+    /// another turn of play only while it is on.
     pub fn subscription(&self) -> Subscription<Message> {
-        match self.is_answering() {
-            true => keyboard::listen().map(Message::Key),
-            false => Subscription::none(),
+        let mut subscriptions = Vec::new();
+        if self.is_answering() {
+            subscriptions.push(keyboard::listen().map(Message::Key));
         }
+        if self.playing {
+            subscriptions.push(iced::time::every(PLAY_INTERVAL).map(|_| Message::PlayTick));
+        }
+        Subscription::batch(subscriptions)
     }
 
     fn check(&self) -> Task<Message> {
@@ -260,6 +287,7 @@ impl App {
                 // The model server may be the reason: look again.
                 self.check()
             },
+            Event::PlayControl(control) => self.apply_play_control(control),
         }
     }
 
@@ -332,6 +360,47 @@ impl App {
             self.entries.pop();
         }
     }
+
+    /// Reacts to a turn's own message starting or stopping the loop. Starting it
+    /// again while it already runs only updates the host/port for ticks from now on;
+    /// a game named mid-game does not restart anything already running.
+    fn apply_play_control(&mut self, control: PlayControl) -> Task<Message> {
+        match control {
+            PlayControl::Start { host, port } => {
+                self.play_host = host;
+                self.play_port = port;
+                match self.playing {
+                    true => Task::none(),
+                    false => {
+                        self.playing = true;
+                        self.play_tick()
+                    },
+                }
+            },
+            PlayControl::Stop => {
+                self.playing = false;
+                Task::none()
+            },
+        }
+    }
+
+    /// Starts a turn of play, unless it is off or one is already running: a tick that
+    /// arrives before the last turn is done is not stacked onto it.
+    fn play_tick(&mut self) -> Task<Message> {
+        if !self.playing || self.play_turn_in_flight {
+            return Task::none();
+        }
+        self.play_turn_in_flight = true;
+        let host = self.play_host.clone();
+        let port = self.play_port;
+        Task::perform(self.brain.play_turn(host, port), Message::PlayTurnDone)
+    }
+
+    fn play_turn_done(&mut self, said: String) -> Task<Message> {
+        self.play_turn_in_flight = false;
+        self.entries.push(Entry::note(NoteKind::Played, said));
+        to_latest()
+    }
 }
 
 /// Scrolls the conversation to its newest message. The list is anchored at the bottom,
@@ -370,6 +439,10 @@ mod tests {
         trouble: Option<String>,
         turns: Mutex<Vec<Turn>>,
         checks: Mutex<usize>,
+        /// What `play_turn()` answers.
+        play_said: String,
+        /// Every (host, port) `play_turn()` was called with, in order.
+        plays: Mutex<Vec<(Option<String>, Option<u16>)>>,
     }
 
     impl Scripted {
@@ -379,6 +452,8 @@ mod tests {
                 trouble: None,
                 turns: Mutex::default(),
                 checks: Mutex::default(),
+                play_said: String::new(),
+                plays: Mutex::default(),
             })
         }
 
@@ -389,6 +464,24 @@ mod tests {
                 trouble: Some(trouble.to_string()),
                 turns: Mutex::default(),
                 checks: Mutex::default(),
+                play_said: String::new(),
+                plays: Mutex::default(),
+            })
+        }
+
+        /// A brain whose turns answer `events`, and whose `play_turn()` answers
+        /// `play_said` for every turn of the loop.
+        fn saying_and_playing(
+            events: impl IntoIterator<Item = Event>,
+            play_said: &str,
+        ) -> Arc<Self> {
+            Arc::new(Scripted {
+                events: events.into_iter().collect(),
+                trouble: None,
+                turns: Mutex::default(),
+                checks: Mutex::default(),
+                play_said: play_said.to_string(),
+                plays: Mutex::default(),
             })
         }
 
@@ -398,6 +491,14 @@ mod tests {
 
         fn checks(&self) -> usize {
             *self.checks.lock().unwrap()
+        }
+
+        fn plays(&self) -> usize {
+            self.plays.lock().unwrap().len()
+        }
+
+        fn play_args(&self) -> Vec<(Option<String>, Option<u16>)> {
+            self.plays.lock().unwrap().clone()
         }
     }
 
@@ -416,6 +517,12 @@ mod tests {
         fn answer(&self, turn: Turn) -> BoxStream<'static, Event> {
             self.turns.lock().unwrap().push(turn);
             stream::iter(self.events.clone()).boxed()
+        }
+
+        fn play_turn(&self, host: Option<String>, port: Option<u16>) -> BoxFuture<'static, String> {
+            self.plays.lock().unwrap().push((host, port));
+            let said = self.play_said.clone();
+            async move { said }.boxed()
         }
     }
 
@@ -455,6 +562,16 @@ mod tests {
         let mut pending = VecDeque::from([message]);
         while let Some(message) = pending.pop_front() {
             pending.extend(run(app.update(message)));
+        }
+    }
+
+    /// Sends `message` and feeds every Answer event it leads to into `app.update`,
+    /// one level deep only: unlike `drive`, it does not chase what THOSE updates
+    /// return. A tick started as part of answering is left "in flight" instead of
+    /// running to completion, so a test can prove nothing else stacks onto it.
+    fn drive_one_level(app: &mut App, message: Message) {
+        for message in run(app.update(message)) {
+            let _ = app.update(message);
         }
     }
 
@@ -919,5 +1036,163 @@ mod tests {
         ));
         drive(&mut down, ask("Hello?"));
         shot("unreachable", &down);
+    }
+
+    // ---- playing together -------------------------------------------------
+
+    /// A turn whose own message decides to start playing, with a host/port named.
+    fn starts_playing(host: &str, port: u16) -> Event {
+        Event::PlayControl(PlayControl::Start {
+            host: Some(host.to_string()),
+            port: Some(port),
+        })
+    }
+
+    #[test]
+    fn test_a_message_that_starts_playing_runs_a_turn_with_the_named_host_and_port() {
+        let brain = Scripted::saying_and_playing(
+            [
+                starts_playing("localhost", 6567),
+                piece("Let's go!"),
+                done(10),
+            ],
+            "state\nwave 3, 100% health",
+        );
+        let mut app = app_on(brain.clone());
+
+        drive(
+            &mut app,
+            ask("entra no jogo, host localhost porta 6567, e joga comigo"),
+        );
+
+        assert!(app.playing);
+        assert_eq!(
+            brain.play_args(),
+            vec![(Some("localhost".to_string()), Some(6567))]
+        );
+        assert_eq!(
+            shown(&app).last().unwrap(),
+            "Played: state\nwave 3, 100% health"
+        );
+    }
+
+    #[test]
+    fn test_a_message_that_stops_playing_ends_the_loop() {
+        let brain = Scripted::saying_and_playing(
+            [starts_playing("localhost", 6567), piece("ok"), done(10)],
+            "state\nwave 3",
+        );
+        let mut app = app_on(brain.clone());
+        drive(&mut app, ask("joga comigo"));
+        assert!(app.playing);
+
+        let brain = {
+            // The next turn's events answer with a stop control instead.
+            let stopping = Scripted::saying_and_playing(
+                [Event::PlayControl(PlayControl::Stop), piece("ok"), done(10)],
+                "state\nwave 3",
+            );
+            app.brain = stopping.clone();
+            stopping
+        };
+        drive(&mut app, ask("para de jogar"));
+
+        assert!(!app.playing);
+        // A tick that arrives after play was turned off starts no further turn.
+        let plays_so_far = brain.plays();
+        let _ = app.update(Message::PlayTick);
+        assert_eq!(brain.plays(), plays_so_far);
+    }
+
+    #[test]
+    fn test_a_tick_during_a_turn_does_not_start_another_one_on_top_of_it() {
+        let brain = Scripted::saying_and_playing(
+            [starts_playing("localhost", 6567), piece("ok"), done(10)],
+            "state\nwave 3",
+        );
+        let mut app = app_on(brain.clone());
+        // Starting play runs its first turn inline, which is "in flight" by the
+        // time it returns: a tick right after must not stack on top of it.
+        drive_one_level(&mut app, ask("joga comigo"));
+        assert_eq!(brain.plays(), 1);
+
+        let _ = app.update(Message::PlayTick);
+        let _ = app.update(Message::PlayTick);
+
+        assert_eq!(
+            brain.plays(),
+            1,
+            "no new turn starts while one is still running"
+        );
+    }
+
+    #[test]
+    fn test_once_a_turn_finishes_the_next_tick_starts_another() {
+        let brain = Scripted::saying_and_playing(
+            [starts_playing("localhost", 6567), piece("ok"), done(10)],
+            "state\nwave 3",
+        );
+        let mut app = app_on(brain.clone());
+        drive_one_level(&mut app, ask("joga comigo"));
+
+        let _ = app.update(Message::PlayTurnDone("state\nwave 3".to_string()));
+        let _ = app.update(Message::PlayTick);
+
+        assert_eq!(brain.plays(), 2);
+    }
+
+    #[test]
+    fn test_starting_play_again_while_already_playing_only_updates_the_host_port() {
+        let first = Scripted::saying_and_playing(
+            [starts_playing("localhost", 6567), piece("ok"), done(10)],
+            "state\nwave 3",
+        );
+        let mut app = app_on(first.clone());
+        // The first turn runs fully, so the loop is steady (not "in flight") by
+        // the time the second message arrives.
+        drive(&mut app, ask("joga comigo, host localhost porta 6567"));
+        assert_eq!(first.plays(), 1);
+
+        // Asked again while it is already playing, naming a different game: the
+        // host/port for ticks from now on changes, but this message itself does
+        // not force an extra turn outside the usual tick interval.
+        let second = Scripted::saying_and_playing(
+            [starts_playing("otherhost", 7000), piece("ok"), done(10)],
+            "state\nwave 9",
+        );
+        app.brain = second.clone();
+        drive(
+            &mut app,
+            ask("entra na outra porta, 7000, e continua a jogar"),
+        );
+
+        assert_eq!(
+            second.plays(),
+            0,
+            "being asked to play again while already playing starts no extra turn"
+        );
+        assert_eq!(app.play_host.as_deref(), Some("otherhost"));
+        assert_eq!(app.play_port, Some(7000));
+
+        // The next tick does use the new host/port.
+        let _ = app.update(Message::PlayTick);
+        assert_eq!(
+            second.play_args().last(),
+            Some(&(Some("otherhost".to_string()), Some(7000)))
+        );
+    }
+
+    #[test]
+    fn test_the_playing_indicator_is_shown_only_while_playing() {
+        let brain = Scripted::saying_and_playing(
+            [starts_playing("localhost", 6567), piece("ok"), done(10)],
+            "state\nwave 3",
+        );
+        let mut app = app_on(brain);
+        assert!(simulator(&app).find("● Playing").is_err());
+
+        drive(&mut app, ask("joga comigo"));
+
+        assert!(simulator(&app).find("● Playing").is_ok());
     }
 }

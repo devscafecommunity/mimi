@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 pub use app::{App, Message};
 pub use brain::{Brain, Event, Mimi, Status, Turn};
+pub use tools::PlayControl;
 
 /// Opens the window on `brain` and runs until it is closed. With an `opening` message
 /// the conversation starts with it.

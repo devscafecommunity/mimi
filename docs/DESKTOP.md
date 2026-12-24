@@ -35,6 +35,17 @@ file in the directory it starts from is read.
   plain text model that knows nothing of its tools. The bar at the top says how many modules
   were found. A module is discovered once, when first needed: installing one needs a restart
   of the window.
+- **It can play Mindustry together, on its own.** No button for this either: saying "play with
+  me" (optionally naming the host/port of a game already running) is itself a tool choice, like
+  using any module's tool mid-conversation — the model picks the synthetic
+  `mindustry.play_together` action, the window starts a loop between messages (every ~4s it
+  reads the game's state for context, lets the model decide on one of the `mindustry` tools
+  toward a fixed goal: keep the core alive, grow the base), and each turn is shown as its own
+  line. Saying "stop playing" is the matching `mindustry.stop_playing` action. A small "● Playing"
+  label in the header is the only visual cue while it runs — not a control, just a status. A
+  turn that fails (the game unreachable, say) is shown and the next is still tried; only one
+  turn runs at a time, so a slow one is never piled onto by the next tick. Asking to play again
+  while it is already running only updates the host/port used for future ticks.
 - **The answer can be stopped** with the Stop button or Esc. What was written stays on screen
   and is left out of the conversation, so the model is not sent half an answer later.
 - **The bar at the top shows the model that answers** and whether its server can be asked. When
@@ -58,6 +69,7 @@ The crate is `crates/mimi-desktop`, on [iced](https://iced.rs) 0.14.
 |------|---------------|
 | `brain.rs` | `Brain`, the trait the window talks to (`status`, and `answer` as a stream of `Piece`, `Done` or `Failed`), and `Mimi`, which implements it with the adapters and memories of `mimi-cli` |
 | `tools.rs` | `ModuleTools`: discovers the installed modules once, and lets the model decide whether to use one of their tools before a turn is answered |
+| (shared with `mimi play`) | `mimi_cli::ai::play_turn` runs one turn of a module (`crates/mimi-cli/src/ai/play.rs`); the desktop's button loop and `Brain::play_turn` call it directly |
 | `app.rs` | The state of the window and what each message does to it |
 | `view.rs` | What the window looks like |
 | `style.rs` | Palette and widget styles |
@@ -76,6 +88,7 @@ cargo test -p mimi-desktop
   server, from a turn to its events.
 - `tests/brain_with_modules.rs`: the real `Mimi` deciding whether to use a module's tool,
   against the shipped `example` module and the local stand-in.
+  Also plays a turn against the real `mindustry` module and a mock of the mod's socket.
 - `tests/brain_live.rs` (ignored): the real `Mimi` against the local model.
 
 The simulator draws with the software renderer (`ICED_TEST_BACKEND=tiny-skia`, set in

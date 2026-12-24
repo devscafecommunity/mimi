@@ -48,6 +48,7 @@ fn header(app: &App) -> Element<'_, Message> {
         space::horizontal(),
         modules(app.status.as_ref()),
         memory(app.status.as_ref()),
+        playing(app),
         new_conversation,
     ]
     .spacing(14)
@@ -64,6 +65,15 @@ fn header(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .style(style::bar)
         .into()
+}
+
+/// Says the "play together" loop is on. Not a button: it is started and stopped by
+/// asking in the conversation itself ("play with me", "stop playing"), not clicked.
+fn playing(app: &App) -> Element<'_, Message> {
+    match app.playing {
+        true => text("● Playing").size(13).color(style::OK).into(),
+        false => space::horizontal().width(0).into(),
+    }
 }
 
 /// The model in use, with a dot that says whether it can be asked.
@@ -264,6 +274,7 @@ fn note(note: &Note) -> Element<'_, Message> {
     let tint: Color = match note.kind {
         NoteKind::Info => style::TEXT_FAINT,
         NoteKind::Trouble => style::FAIL,
+        NoteKind::Played => style::OK,
     };
     container(text(note.text.as_str()).size(13).color(style::TEXT_DIM))
         .padding([8, 12])

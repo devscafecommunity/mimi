@@ -15,10 +15,34 @@ const NONE: &str = "none";
 const NONE_DESCRIPTION: &str =
     "No module action is needed for this message; just answer in the conversation.";
 
+/// The module the "play together" loop plays.
+pub const PLAY_MODULE: &str = "mindustry";
+/// Synthetic tools (not from any module's own tool list) that start or stop the
+/// "play together" loop, offered alongside a module's real tools whenever
+/// [`PLAY_MODULE`] was found. Starting and stopping it is a conversation, not a
+/// button: the person says "play with me" or "stop playing" like they would to a
+/// friend, optionally naming the host or port of a game already running.
+const PLAY_START: &str = "mindustry.play_together";
+const PLAY_STOP: &str = "mindustry.stop_playing";
+
+/// What a chat message decided about the "play together" loop: started (with an
+/// optional host/port for a game already running) or stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayControl {
+    Start {
+        host: Option<String>,
+        port: Option<u16>,
+    },
+    Stop,
+}
+
 /// What a module tool, once run, adds to the conversation: told to the model as
 /// context, so the final answer can describe what happened in its own words.
 pub struct ToolUse {
     pub context: String,
+    /// Set when the tool chosen was [`PLAY_START`] or [`PLAY_STOP`], instead of a
+    /// real module tool: the window reacts to this directly, outside `context`.
+    pub play: Option<PlayControl>,
 }
 
 /// The modules found, and their tools qualified with the module's name
@@ -46,6 +70,10 @@ impl ModuleTools {
                 },
             }
         }
+        if catalog.find(PLAY_MODULE).is_ok() {
+            tools.push(play_start_tool());
+            tools.push(play_stop_tool());
+        }
         ModuleTools { catalog, tools }
     }
 
@@ -63,6 +91,12 @@ impl ModuleTools {
                 format!("{n} ({})", names.join(", "))
             },
         }
+    }
+
+    /// The module named `name`, if it was found. For a loop that keeps running one
+    /// module's tools on its own, outside the usual decide-per-message path.
+    pub fn module(&self, name: &str) -> Option<&Module> {
+        self.catalog.find(name).ok()
     }
 
     /// What MiMi can be told it is able to do, so a question about its own abilities
@@ -114,6 +148,25 @@ impl ModuleTools {
         if decision.tool == NONE {
             return None;
         }
+        if decision.tool == PLAY_START {
+            let host = decision.arguments.get("host").and_then(Value::as_str);
+            let port = decision.arguments.get("port").and_then(Value::as_u64);
+            return Some(ToolUse {
+                context: "You just started playing Mindustry together, automatically and on \
+                          your own, between messages, until told to stop."
+                    .to_string(),
+                play: Some(PlayControl::Start {
+                    host: host.map(str::to_string),
+                    port: port.map(|port| port as u16),
+                }),
+            });
+        }
+        if decision.tool == PLAY_STOP {
+            return Some(ToolUse {
+                context: "You just stopped playing Mindustry together.".to_string(),
+                play: Some(PlayControl::Stop),
+            });
+        }
 
         let (module_name, tool_name) = decision.tool.split_once('.')?;
         let module = self.catalog.find(module_name).ok()?;
@@ -125,7 +178,10 @@ impl ModuleTools {
             Ok(outcome) => format!("You just used `{label}`. It answered:\n{}", outcome.text),
             Err(error) => format!("You just tried `{label}`, and it could not be used: {error}"),
         };
-        Some(ToolUse { context })
+        Some(ToolUse {
+            context,
+            play: None,
+        })
     }
 }
 
@@ -133,6 +189,33 @@ fn none_tool() -> Tool {
     Tool {
         name: NONE.to_string(),
         description: NONE_DESCRIPTION.to_string(),
+        input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+    }
+}
+
+fn play_start_tool() -> Tool {
+    Tool {
+        name: PLAY_START.to_string(),
+        description: "Start playing Mindustry together, automatically and on your own, \
+                       between messages, until told to stop. Use this when asked to play, \
+                       join or connect to the game. If a host or port of a game already \
+                       running was given, pass them along."
+            .to_string(),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "host": { "type": "string", "description": "The game's host, if named" },
+                "port": { "type": "integer", "description": "The game's port, if named" },
+            },
+        }),
+    }
+}
+
+fn play_stop_tool() -> Tool {
+    Tool {
+        name: PLAY_STOP.to_string(),
+        description: "Stop the automatic play loop started by `mindustry.play_together`."
+            .to_string(),
         input_schema: serde_json::json!({ "type": "object", "properties": {} }),
     }
 }

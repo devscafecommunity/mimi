@@ -17,7 +17,7 @@ use mimi_cli::repl::Conversation;
 use mimi_core::{circuit_breakers, PandoraClient};
 use tokio::sync::OnceCell;
 
-use crate::tools::ModuleTools;
+use crate::tools::{ModuleTools, PlayControl, PLAY_MODULE};
 
 /// A message to answer, with the conversation it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +41,8 @@ pub enum Event {
     },
     /// No answer, or no more of it, with the reason.
     Failed(String),
+    /// This turn's own message started or stopped the "play together" loop.
+    PlayControl(PlayControl),
 }
 
 /// What the window shows about the model and the memories.
@@ -55,11 +57,22 @@ pub struct Status {
     pub modules: String,
 }
 
+/// The goal the "play together" loop is given every turn.
+const PLAY_GOAL: &str = "Keep the core alive and grow the base: build useful blocks \
+    near the core, keep an eye on resources and incoming enemies, and talk in the \
+    game's chat sometimes. Decide the single most useful thing to do right now.";
+
 pub trait Brain: Send + Sync + 'static {
     fn status(&self) -> BoxFuture<'static, Status>;
 
     /// Answers `turn`, piece by piece.
     fn answer(&self, turn: Turn) -> BoxStream<'static, Event>;
+
+    /// One turn of playing [`PLAY_MODULE`] on its own, toward [`PLAY_GOAL`]. `host`
+    /// and `port` name a game already running, when the conversation gave them.
+    /// Never fails outright: the line returned says what was done, or what went
+    /// wrong.
+    fn play_turn(&self, host: Option<String>, port: Option<u16>) -> BoxFuture<'static, String>;
 }
 
 /// The models and memories the `mimi` command uses, configured the same way.
@@ -131,6 +144,11 @@ impl Mimi {
         let used = modules
             .maybe_use(&turn.message, &turn.history, &adapters)
             .await;
+        if let Some(control) = used.as_ref().and_then(|used| used.play.clone()) {
+            // The window acts on this before the text itself, that describes it,
+            // arrives: starting or stopping the loop does not wait for the answer.
+            let _ = pieces.unbounded_send(Event::PlayControl(control));
+        }
         let remembered = self.remembered(&adapters, &turn.message).await;
         let system_context = join(
             modules.capability_note().as_deref(),
@@ -172,6 +190,40 @@ impl Mimi {
             },
         }
     }
+
+    /// One turn of [`PLAY_MODULE`] toward [`PLAY_GOAL`]. `host`/`port` name a game
+    /// already running, when the conversation gave them: told to the model as part
+    /// of the goal, so it passes them on every tool call this turn.
+    async fn play(&self, host: Option<String>, port: Option<u16>) -> String {
+        let adapters = match adapters() {
+            Ok(adapters) => adapters,
+            Err(trouble) => return format!("the model is not reachable: {trouble}"),
+        };
+        match self.modules().await.module(PLAY_MODULE) {
+            Some(module) => {
+                let goal = play_goal(host, port);
+                mimi_cli::ai::play_turn(module, &goal, &adapters).await
+            },
+            None => format!("there is no `{PLAY_MODULE}` module installed"),
+        }
+    }
+}
+
+/// [`PLAY_GOAL`], with a line naming the game's host/port when the conversation gave
+/// them, so the model passes them on every tool call of the turn.
+fn play_goal(host: Option<String>, port: Option<u16>) -> String {
+    if host.is_none() && port.is_none() {
+        return PLAY_GOAL.to_string();
+    }
+    let mut named = String::from(" Connect to the game at");
+    if let Some(host) = &host {
+        named.push_str(&format!(" host {host}"));
+    }
+    if let Some(port) = port {
+        named.push_str(&format!(" port {port}"));
+    }
+    named.push_str(": pass that host and port as arguments on every tool call this turn.");
+    format!("{PLAY_GOAL}{named}")
 }
 
 impl Status {
@@ -233,5 +285,10 @@ impl Brain for Mimi {
         };
         let silent = stream::once(work).filter_map(|()| async { None });
         stream::select(events, silent).boxed()
+    }
+
+    fn play_turn(&self, host: Option<String>, port: Option<u16>) -> BoxFuture<'static, String> {
+        let mimi = self.clone();
+        async move { mimi.play(host, port).await }.boxed()
     }
 }
