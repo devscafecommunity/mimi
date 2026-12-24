@@ -17,11 +17,15 @@ ollama pull embeddinggemma:300m-qat-q8_0
 # 3. Check from MiMi — no environment variables needed
 cargo run -p mimi-cli -- debug adapter-test ollama   # chat and embeddings
 cargo run -p mimi-cli -- query "Olá, MiMi!"
+cargo run -p mimi-cli -- repl                        # a conversation with the model
 ```
 
 On a terminal `query` prints the answer while the model writes it. Piped output, `--output json`
 and `--output yaml` get the complete answer at once; `--stream` and `--no-stream` force either
 behaviour for text output.
+
+`repl` keeps a conversation going: each message is sent with the earlier ones, up to half of
+the context (`OLLAMA_NUM_CTX`). See [M1.4.3-REPL-IMPLEMENTATION.md](./M1.4.3-REPL-IMPLEMENTATION.md).
 
 ## How the backend is chosen
 

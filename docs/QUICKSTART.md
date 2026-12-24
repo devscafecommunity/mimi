@@ -71,7 +71,9 @@ cargo run -p mimi-cli -- debug adapter-test ollama
 cargo run -p mimi-cli -- repl
 ```
 
-`query` and `exec` call the local Ollama server by default. With `OLLAMA_API_KEY` set (or in a `.env` file in the project root) they call Ollama Cloud instead.
+`repl` opens a conversation with the model: type a message, `.help` for the commands, `.exit` to leave ([details](./M1.4.3-REPL-IMPLEMENTATION.md)).
+
+`query`, `exec` and `repl` call the local Ollama server by default. With `OLLAMA_API_KEY` set (or in a `.env` file in the project root) they call Ollama Cloud instead.
 
 ## 4. Configuration
 
