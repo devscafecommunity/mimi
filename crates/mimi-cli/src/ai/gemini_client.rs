@@ -3,6 +3,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use thiserror::Error;
 
+use super::adapter::Exchange;
+
 /// Gemini API request/response types
 #[derive(Debug, Clone)]
 pub struct GeminiRequest {
@@ -11,6 +13,8 @@ pub struct GeminiRequest {
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
     pub system_context: Option<String>,
+    /// Earlier exchanges of the conversation, oldest first.
+    pub history: Vec<Exchange>,
 }
 
 #[derive(Debug, Clone)]
@@ -18,6 +22,22 @@ pub struct GeminiResponse {
     pub text: String,
     pub model: String,
     pub tokens_used: u32,
+}
+
+/// The conversation as Gemini reads it: earlier exchanges, then the question. Gemini
+/// calls the assistant's side `model`.
+fn contents(request: &GeminiRequest) -> Vec<Value> {
+    let earlier = request.history.iter().flat_map(|exchange| {
+        [
+            ("user", exchange.user.as_str()),
+            ("model", exchange.assistant.as_str()),
+        ]
+    });
+
+    earlier
+        .chain([("user", request.prompt.as_str())])
+        .map(|(role, text)| json!({ "role": role, "parts": [{ "text": text }] }))
+        .collect()
 }
 
 /// Low-level Gemini API client
@@ -83,13 +103,7 @@ impl GeminiClient {
             self.api_base, request.model, self.api_key
         );
 
-        let mut body = json!({
-            "contents": [{
-                "parts": [{
-                    "text": request.prompt
-                }]
-            }]
-        });
+        let mut body = json!({ "contents": contents(&request) });
 
         // Add system context if provided
         if let Some(system) = request.system_context {
@@ -294,5 +308,29 @@ mod tests {
 
         let result = client.parse_response(&json, "gemini-pro");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_contents_hold_earlier_exchanges_and_end_with_the_question() {
+        let request = GeminiRequest {
+            prompt: "What is my number?".to_string(),
+            model: "gemini-pro".to_string(),
+            temperature: None,
+            max_tokens: None,
+            system_context: None,
+            history: vec![Exchange {
+                user: "My secret number is 7341.".to_string(),
+                assistant: "Noted.".to_string(),
+            }],
+        };
+
+        assert_eq!(
+            json!(contents(&request)),
+            json!([
+                { "role": "user", "parts": [{ "text": "My secret number is 7341." }] },
+                { "role": "model", "parts": [{ "text": "Noted." }] },
+                { "role": "user", "parts": [{ "text": "What is my number?" }] },
+            ])
+        );
     }
 }

@@ -70,6 +70,7 @@ async fn test_cli_query_basic_flow() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();
@@ -98,6 +99,7 @@ async fn test_cli_query_with_custom_model() {
         temperature: Some(0.7),
         max_tokens: Some(200),
         system_context: None,
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();
@@ -123,6 +125,7 @@ async fn test_cli_multiple_sequential_queries() {
             temperature: None,
             max_tokens: None,
             system_context: None,
+            history: Vec::new(),
         };
 
         let best_adapter = registry.get_best_available().await.unwrap();
@@ -155,6 +158,7 @@ async fn test_cli_adapter_selection_by_priority() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();

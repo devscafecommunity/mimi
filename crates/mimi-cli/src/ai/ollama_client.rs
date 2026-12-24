@@ -3,6 +3,8 @@ use serde_json::{json, Map, Value};
 use std::time::Duration;
 use thiserror::Error;
 
+use super::adapter::Exchange;
+
 /// Ollama API request/response types
 #[derive(Debug, Clone)]
 pub struct OllamaRequest {
@@ -11,6 +13,8 @@ pub struct OllamaRequest {
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
     pub system_context: Option<String>,
+    /// Earlier exchanges of the conversation, oldest first.
+    pub history: Vec<Exchange>,
 }
 
 #[derive(Debug, Clone)]
@@ -623,14 +627,19 @@ fn chat_body(request: &OllamaRequest, tuning: &OllamaRuntimeOptions) -> Value {
         .as_deref()
         .filter(|context| !context.trim().is_empty());
 
-    let messages: Vec<Value> = [
-        system.map(|content| ("system", content)),
-        Some(("user", request.prompt.as_str())),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|(role, content)| json!({ "role": role, "content": content }))
-    .collect();
+    let earlier = request.history.iter().flat_map(|exchange| {
+        [
+            ("user", exchange.user.as_str()),
+            ("assistant", exchange.assistant.as_str()),
+        ]
+    });
+    let messages: Vec<Value> = system
+        .map(|content| ("system", content))
+        .into_iter()
+        .chain(earlier)
+        .chain([("user", request.prompt.as_str())])
+        .map(|(role, content)| json!({ "role": role, "content": content }))
+        .collect();
 
     let options: Map<String, Value> = [
         ("temperature", request.temperature.map(Value::from)),
@@ -666,6 +675,7 @@ mod tests {
             temperature: None,
             max_tokens: None,
             system_context: system_context.map(str::to_string),
+            history: Vec::new(),
         }
     }
 
@@ -1114,6 +1124,40 @@ mod tests {
         let error = parse_structured("Sure! Here is the JSON you asked for").unwrap_err();
         assert!(
             matches!(error, OllamaClientError::ParseError(message) if message.contains("Sure! Here is"))
+        );
+    }
+
+    #[test]
+    fn test_chat_body_places_earlier_exchanges_between_the_system_message_and_the_question() {
+        let conversation = OllamaRequest {
+            history: vec![
+                Exchange {
+                    user: "My secret number is 7341.".to_string(),
+                    assistant: "Noted.".to_string(),
+                },
+                Exchange {
+                    user: "And my colour is teal.".to_string(),
+                    assistant: "Noted as well.".to_string(),
+                },
+            ],
+            ..request(Some("Answer briefly."))
+        };
+
+        let body = chat_body(
+            &conversation,
+            &OllamaRuntimeOptions::for_mode(OllamaMode::Local),
+        );
+
+        assert_eq!(
+            body["messages"],
+            json!([
+                { "role": "system", "content": "Answer briefly." },
+                { "role": "user", "content": "My secret number is 7341." },
+                { "role": "assistant", "content": "Noted." },
+                { "role": "user", "content": "And my colour is teal." },
+                { "role": "assistant", "content": "Noted as well." },
+                { "role": "user", "content": "What is the codename?" },
+            ])
         );
     }
 }

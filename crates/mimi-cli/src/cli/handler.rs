@@ -1,6 +1,6 @@
 use crate::ai::{
     adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_chain,
-    resolve_adapter_config, stream_ai_with_fallback, AdapterError, AdapterResult,
+    resolve_adapter_config, stream_ai_with_fallback, AdapterError, AdapterResult, AiRequest,
 };
 use std::io::{IsTerminal, Write};
 use std::sync::Arc;
@@ -260,10 +260,13 @@ impl CommandHandler {
                 let system_context = context_bundle.as_ref().map(|b| b.prompt_block.clone());
 
                 // Kept as an `AdapterError` so the exit code can tell failures apart.
-                let response =
-                    invoke_ai_with_fallback(&breakers.ai, &adapters, task, system_context)
-                        .await
-                        .map_err(anyhow::Error::new)?;
+                let request = AiRequest {
+                    system_context,
+                    ..AiRequest::new(task)
+                };
+                let response = invoke_ai_with_fallback(&breakers.ai, &adapters, request)
+                    .await
+                    .map_err(anyhow::Error::new)?;
 
                 let _ = flush_with_retry(pandora.as_ref(), 2).await;
 
@@ -327,7 +330,10 @@ impl CommandHandler {
             (None, None)
         };
 
-        let system_context = context_bundle.as_ref().map(|b| b.prompt_block.clone());
+        let request = AiRequest {
+            system_context: context_bundle.as_ref().map(|b| b.prompt_block.clone()),
+            ..AiRequest::new(query)
+        };
 
         let mut live = streaming
             .streams(self.global_opts.output, std::io::stdout().is_terminal())
@@ -335,16 +341,9 @@ impl CommandHandler {
         let outcome = match live.as_mut() {
             Some(live) => {
                 let mut on_text = |text: &str| live.write(text);
-                stream_ai_with_fallback(
-                    &breakers.ai,
-                    &adapters,
-                    query,
-                    system_context,
-                    &mut on_text,
-                )
-                .await
+                stream_ai_with_fallback(&breakers.ai, &adapters, request, &mut on_text).await
             },
-            None => invoke_ai_with_fallback(&breakers.ai, &adapters, query, system_context).await,
+            None => invoke_ai_with_fallback(&breakers.ai, &adapters, request).await,
         };
         if let Some(live) = &live {
             live.finish();

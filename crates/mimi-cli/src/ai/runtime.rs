@@ -64,11 +64,8 @@ pub async fn invoke_prompt_with_context(
     let guard = adapter.lock().await;
     guard
         .invoke(AiRequest {
-            prompt: prompt.to_string(),
-            model: None,
-            temperature: None,
-            max_tokens: None,
             system_context,
+            ..AiRequest::new(prompt)
         })
         .await
 }

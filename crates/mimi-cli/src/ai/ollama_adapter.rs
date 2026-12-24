@@ -58,6 +58,7 @@ impl OllamaAdapter {
             temperature: request.temperature,
             max_tokens: request.max_tokens,
             system_context: request.system_context,
+            history: request.history,
         }
     }
 }

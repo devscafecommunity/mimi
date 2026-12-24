@@ -29,11 +29,10 @@ struct Failure {
 pub async fn invoke_ai_with_fallback(
     breaker: &CircuitBreaker,
     chain: &[AdapterConfig],
-    prompt: &str,
-    system_context: Option<String>,
+    request: AiRequest,
 ) -> AdapterResult<AiResponse> {
     let candidates = candidates(chain).await?;
-    first_answer(breaker, &candidates, &request(prompt, system_context), None).await
+    first_answer(breaker, &candidates, &request, None).await
 }
 
 /// [`invoke_ai_with_fallback`] that hands the answer to `on_text` while it is generated.
@@ -43,28 +42,11 @@ pub async fn invoke_ai_with_fallback(
 pub async fn stream_ai_with_fallback(
     breaker: &CircuitBreaker,
     chain: &[AdapterConfig],
-    prompt: &str,
-    system_context: Option<String>,
+    request: AiRequest,
     on_text: &mut TextSink<'_>,
 ) -> AdapterResult<AiResponse> {
     let candidates = candidates(chain).await?;
-    first_answer(
-        breaker,
-        &candidates,
-        &request(prompt, system_context),
-        Some(on_text),
-    )
-    .await
-}
-
-fn request(prompt: &str, system_context: Option<String>) -> AiRequest {
-    AiRequest {
-        prompt: prompt.to_string(),
-        model: None,
-        temperature: None,
-        max_tokens: None,
-        system_context,
-    }
+    first_answer(breaker, &candidates, &request, Some(on_text)).await
 }
 
 async fn candidates(chain: &[AdapterConfig]) -> AdapterResult<Vec<Candidate>> {
@@ -257,13 +239,7 @@ mod tests {
     }
 
     fn request() -> AiRequest {
-        AiRequest {
-            prompt: "ping".to_string(),
-            model: None,
-            temperature: None,
-            max_tokens: None,
-            system_context: None,
-        }
+        AiRequest::new("ping")
     }
 
     fn breaker() -> CircuitBreaker {

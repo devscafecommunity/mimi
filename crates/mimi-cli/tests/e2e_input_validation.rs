@@ -98,6 +98,7 @@ async fn test_empty_prompt_rejected() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -124,6 +125,7 @@ async fn test_excessive_prompt_length_rejected() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -149,6 +151,7 @@ async fn test_invalid_temperature_too_high() {
         temperature: Some(1.5),
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -174,6 +177,7 @@ async fn test_invalid_temperature_negative() {
         temperature: Some(-0.5),
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -198,6 +202,7 @@ async fn test_max_tokens_exceeds_context_window() {
         temperature: None,
         max_tokens: Some(10_000),
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -223,6 +228,7 @@ async fn test_valid_boundary_values() {
         temperature: Some(0.0),
         max_tokens: Some(4096),
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -247,6 +253,7 @@ async fn test_temperature_boundary_1_0() {
         temperature: Some(1.0),
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -271,6 +278,7 @@ async fn test_max_tokens_boundary() {
         temperature: None,
         max_tokens: Some(4096),
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();

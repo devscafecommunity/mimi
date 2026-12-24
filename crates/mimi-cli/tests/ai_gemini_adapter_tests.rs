@@ -81,6 +81,7 @@ async fn test_ai_request_with_all_fields() {
         temperature: Some(0.7),
         max_tokens: Some(1000),
         system_context: Some("You are a programming expert.".to_string()),
+        history: Vec::new(),
     };
 
     assert_eq!(request.prompt, "What is Rust?");

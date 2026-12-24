@@ -10,7 +10,9 @@
 //! ```
 
 use mimi_cli::ai::ollama_client::OllamaMode;
-use mimi_cli::ai::{AdapterConfig, AdapterFallbacks, AiAdapter, AiRequest, OllamaAdapter};
+use mimi_cli::ai::{
+    AdapterConfig, AdapterFallbacks, AiAdapter, AiRequest, Exchange, OllamaAdapter,
+};
 
 fn local_config(model: &str) -> AdapterConfig {
     let vars = [("OLLAMA_MODEL", model)];
@@ -29,6 +31,7 @@ fn request(prompt: &str, system_context: Option<&str>) -> AiRequest {
         temperature: Some(0.0),
         max_tokens: Some(64),
         system_context: system_context.map(str::to_string),
+        history: Vec::new(),
     }
 }
 
@@ -149,5 +152,36 @@ async fn local_embeddings_place_a_question_next_to_its_answer_across_languages()
     assert!(
         cosine(question, answer) > cosine(question, unrelated),
         "the answer should be closer to the question than the recipe"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a local Ollama server with the default model pulled"]
+async fn local_model_uses_what_was_said_earlier_in_the_conversation() {
+    let adapter = OllamaAdapter::new(local_config(OllamaMode::Local.profile().model));
+    let question = "Qual é o meu número secreto? Responde só com o número.";
+    let told_before = AiRequest {
+        history: vec![Exchange {
+            user: "O meu número secreto é 7341. Responde só: anotado.".to_string(),
+            assistant: "anotado".to_string(),
+        }],
+        ..request(question, None)
+    };
+
+    let with_history = adapter.invoke(told_before).await.expect("model responds");
+    let without = adapter
+        .invoke(request(question, None))
+        .await
+        .expect("model responds");
+
+    assert!(
+        with_history.content.contains("7341"),
+        "answer with history: {}",
+        with_history.content
+    );
+    assert!(
+        !without.content.contains("7341"),
+        "the number can only come from the history: {}",
+        without.content
     );
 }

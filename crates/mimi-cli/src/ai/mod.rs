@@ -19,8 +19,8 @@ pub mod retry_strategy;
 pub mod runtime;
 
 pub use adapter::{
-    AdapterCapabilities, AdapterInitParams, AiAdapter, AiRequest, AiResponse, SharedAdapter,
-    TextSink,
+    AdapterCapabilities, AdapterInitParams, AiAdapter, AiRequest, AiResponse, Exchange,
+    SharedAdapter, TextSink,
 };
 pub use config::{AdapterConfig, AdapterFallbacks};
 pub use error::{AdapterError, AdapterResult};

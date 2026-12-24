@@ -12,6 +12,13 @@ pub struct AdapterInitParams {
     pub max_retries: u32,
 }
 
+/// An earlier question of a conversation and the answer it got.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exchange {
+    pub user: String,
+    pub assistant: String,
+}
+
 /// AI model request
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AiRequest {
@@ -20,6 +27,23 @@ pub struct AiRequest {
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
     pub system_context: Option<String>,
+    /// What was said before `prompt`, oldest first. Empty for a one-off question.
+    #[serde(default)]
+    pub history: Vec<Exchange>,
+}
+
+impl AiRequest {
+    /// A one-off question, answered with the adapter's own model and settings.
+    pub fn new(prompt: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            model: None,
+            temperature: None,
+            max_tokens: None,
+            system_context: None,
+            history: Vec::new(),
+        }
+    }
 }
 
 /// AI model response
@@ -140,13 +164,7 @@ mod tests {
     }
 
     fn request() -> AiRequest {
-        AiRequest {
-            prompt: "ping".to_string(),
-            model: None,
-            temperature: None,
-            max_tokens: None,
-            system_context: None,
-        }
+        AiRequest::new("ping")
     }
 
     #[tokio::test]

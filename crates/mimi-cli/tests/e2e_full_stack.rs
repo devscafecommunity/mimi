@@ -101,6 +101,7 @@ async fn send_cli_command_end_to_end(
         temperature: Some(0.7),
         max_tokens: Some(256),
         system_context: Some("You are a helpful assistant".to_string()),
+        history: Vec::new(),
     };
 
     // Get best available adapter from registry (simulating Mimi core adapter selection)
