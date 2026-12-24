@@ -127,13 +127,13 @@ impl Mimi {
             Ok(adapters) => adapters,
             Err(trouble) => return Event::Failed(trouble),
         };
-        let used = self
-            .modules()
-            .await
+        let modules = self.modules().await;
+        let used = modules
             .maybe_use(&turn.message, &turn.history, &adapters)
             .await;
         let remembered = self.remembered(&adapters, &turn.message).await;
         let system_context = join(
+            modules.capability_note().as_deref(),
             used.as_ref().map(|used| used.context.as_str()),
             remembered.as_deref(),
         );
@@ -185,14 +185,19 @@ impl Status {
     }
 }
 
-/// `system_context` is everything there is to say before the user's message: the
-/// result of a module tool used this turn, and what the memories add, in that order.
-fn join(tool_context: Option<&str>, memory_context: Option<&str>) -> Option<String> {
-    match (tool_context, memory_context) {
-        (Some(tool), Some(memory)) => Some(format!("{tool}\n\n{memory}")),
-        (Some(tool), None) => Some(tool.to_string()),
-        (None, memory) => memory.map(str::to_string),
-    }
+/// `system_context` is everything there is to say before the user's message, kept in
+/// this order: what MiMi can do with its modules (standing, every turn), the result
+/// of a tool used this turn, and what the memories add.
+fn join(
+    capability: Option<&str>,
+    tool_context: Option<&str>,
+    memory_context: Option<&str>,
+) -> Option<String> {
+    let parts: Vec<&str> = [capability, tool_context, memory_context]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 fn adapters() -> Result<Vec<AdapterConfig>, String> {

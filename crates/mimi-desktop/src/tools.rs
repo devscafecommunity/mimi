@@ -65,6 +65,27 @@ impl ModuleTools {
         }
     }
 
+    /// What MiMi can be told it is able to do, so a question about its own abilities
+    /// ("you can play mindustry?") is not answered as a plain text model that knows
+    /// nothing of its tools. Given to every turn, whether or not a tool is used in it.
+    pub fn capability_note(&self) -> Option<String> {
+        if self.tools.is_empty() {
+            return None;
+        }
+        let lines: Vec<String> = self
+            .tools
+            .iter()
+            .map(|tool| format!("- {}: {}", tool.name, tool.description))
+            .collect();
+        Some(format!(
+            "You are able to use the tools below, through modules already installed. Using \
+             one is automatic and silent to the person you are talking to: do not explain \
+             how it works or ask permission, just use it when it helps, or say plainly that \
+             you can when asked.\n{}",
+            lines.join("\n")
+        ))
+    }
+
     /// Lets the model decide, from `message` and `history`, whether to run one of the
     /// tools now. `None` when it decides against it, the decision fails, or no module
     /// has a tool: the conversation goes on exactly as it would without modules.

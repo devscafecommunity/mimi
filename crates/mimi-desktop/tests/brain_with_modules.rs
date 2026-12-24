@@ -59,7 +59,14 @@ async fn a_turn_may_use_a_module_tool_before_it_is_answered() {
     point_at(&ollama.url, empty.path());
     let brain = Mimi::from_env();
     let _: Vec<Event> = ask(&brain, "hello").await;
-    assert_eq!(ollama.chats().len(), 1, "no modules: decide is never asked");
+    let chats = ollama.chats();
+    assert_eq!(chats.len(), 1, "no modules: decide is never asked");
+    assert!(
+        mock_ollama::messages(&chats[0])
+            .iter()
+            .all(|(_, content)| !content.contains("able to use the tools")),
+        "no modules means no capability note either"
+    );
 
     // A module is found and the model chooses one of its tools: it is run for real
     // (the module is the shipped `example`, so `42` can only come from it actually
@@ -114,6 +121,19 @@ async fn a_turn_may_use_a_module_tool_before_it_is_answered() {
         final_messages
             .iter()
             .any(|(_, content)| content.contains("You just tried `example.echo`. It failed:")),
+        "{final_messages:?}"
+    );
+
+    // A question about MiMi's own abilities is answered knowing what tools it has,
+    // even when none is used for it: the capability note is standing context, not
+    // something that only appears after a tool runs.
+    let final_messages = mock_ollama::messages(&chats[1]);
+    assert!(
+        final_messages.iter().any(
+            |(_, content)| content.contains("able to use the tools below")
+                && content.contains("example.add")
+                && content.contains("mindustry.chat")
+        ),
         "{final_messages:?}"
     );
 

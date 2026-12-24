@@ -29,9 +29,12 @@ file in the directory it starts from is read.
 - **It can use module tools mid-conversation.** No separate panel to connect anything: say what
   you did ("entrei no jogo na porta 6859, diz oi") and the model decides, from the message,
   whether one of the installed modules' tools ([MODULES.md](./MODULES.md)) is worth using right
-  now, runs it, and the answer talks about what happened in its own words. The bar at the top
-  says how many modules were found. A module is discovered once, when first needed: installing
-  one needs a restart of the window.
+  now, runs it, and the answer talks about what happened in its own words. What it can do is
+  also told to it as standing context every turn (not only when a tool runs), so a question
+  about its own abilities ("you can play mindustry?") is answered correctly instead of as a
+  plain text model that knows nothing of its tools. The bar at the top says how many modules
+  were found. A module is discovered once, when first needed: installing one needs a restart
+  of the window.
 - **The answer can be stopped** with the Stop button or Esc. What was written stays on screen
   and is left out of the conversation, so the model is not sent half an answer later.
 - **The bar at the top shows the model that answers** and whether its server can be asked. When
