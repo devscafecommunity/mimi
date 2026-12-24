@@ -48,7 +48,7 @@ docker compose -f docker-compose.yml up -d
 | `OLLAMA_API_KEY` | Ollama Cloud only | Sent to Ollama Cloud and to no other server. Alone it makes the cloud a stand-in for the local model |
 | `OLLAMA_ENDPOINT` | No | Default `http://localhost:11434`. Set `https://ollama.com` to make Ollama Cloud the primary |
 | `OLLAMA_MODEL` | No | Default `gemma4:31b` (cloud) or `qwen3.5:4b-q4_K_M` (local) |
-| `OLLAMA_NUM_CTX` / `OLLAMA_THINK` | No | Local tuning, see `OLLAMA-LOCAL.md` |
+| `OLLAMA_NUM_CTX` / `OLLAMA_THINK` / `OLLAMA_TEMPERATURE` | No | Local tuning, see `OLLAMA-LOCAL.md` |
 | `GEMINI_API_KEY` | Optional | Fallback adapter |
 | `MIMI_AUTH_SECRET` | Yes (multi-user) | JWT signing secret |
 

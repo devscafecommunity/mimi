@@ -49,6 +49,7 @@ Environment variables win over the TOML config, which wins over the built-in def
 | `OLLAMA_MODEL` | `qwen3.5:4b-q4_K_M` | Model tag, as shown by `ollama list` |
 | `OLLAMA_NUM_CTX` | `8192` | Context window in tokens. Changing it reloads the model |
 | `OLLAMA_THINK` | `false` | `true` / `false` / `auto` (model decides). `true` fails on models without thinking support |
+| `OLLAMA_TEMPERATURE` | `0.4` | Sampling temperature, `0` to `2`. `0` gives the same answer every time; the model's own default is `1`. A value outside the range is ignored |
 | `OLLAMA_EMBED_MODEL` | `embeddinggemma:300m-qat-q8_0` | Model used for embeddings |
 | `MIMI_ADAPTER_TIMEOUT` | `300000` | Request timeout in ms |
 | `MIMI_ADAPTER_FALLBACK` | `auto` | `off` keeps every prompt on this server, see below |
