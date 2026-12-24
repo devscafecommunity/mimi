@@ -1,8 +1,10 @@
 # Local models with Ollama (MiMi default LLM)
 
-With no API key configured, MiMi talks to a local [Ollama](https://ollama.com) server on
-`http://localhost:11434`. Nothing leaves the machine and there is no per-token cost. Setting
-`OLLAMA_API_KEY` switches the default to Ollama Cloud — see [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md).
+MiMi talks to a local [Ollama](https://ollama.com) server on `http://localhost:11434` unless an
+endpoint says otherwise. There is no per-token cost, and with no cloud key set nothing leaves
+the machine. A key for a cloud service does not replace the local model: it makes that service
+a stand-in for when the local server cannot answer (see "When the model cannot answer" below
+and [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md)).
 
 ## Setup
 
@@ -34,7 +36,7 @@ Environment variables win over the TOML config, which wins over the built-in def
 | Configuration | Endpoint | Default model |
 |---------------|----------|---------------|
 | Nothing set | `http://localhost:11434` | `qwen3.5:4b-q4_K_M` |
-| `OLLAMA_API_KEY` set, no endpoint | `https://ollama.com` | `gemma4:31b` |
+| `OLLAMA_API_KEY` set, no endpoint | `http://localhost:11434`; the cloud is a stand-in | `qwen3.5:4b-q4_K_M` |
 | `OLLAMA_ENDPOINT` (or `adapter.ollama.url`) set | as given | follows the endpoint: cloud model for `ollama.com`, local model otherwise |
 
 `mimi config get adapter.ollama.url` prints `auto` while the URL is unset.
@@ -124,9 +126,8 @@ there the answer is only guaranteed to be JSON.
 | 1 | Several adapters were tried and all failed | `all adapters failed: ollama (…): …; gemini: …` |
 
 Other backends stand in for the local server only when their own key is set: Ollama Cloud with
-`OLLAMA_API_KEY` (keep `OLLAMA_ENDPOINT` pointing at the local server, or the key makes the
-cloud the primary) and Gemini with `GEMINI_API_KEY`. Each uses its own endpoint and default
-model. With a key set, a prompt the local server could not answer is sent to that service;
+`OLLAMA_API_KEY` and Gemini with `GEMINI_API_KEY`. Each uses its own endpoint and default
+model, and the local server is never sent their keys. With a key set, a prompt the local server could not answer is sent to that service;
 `MIMI_ADAPTER_FALLBACK=off` prevents that. An answer that has started to print is never
 continued by another backend.
 

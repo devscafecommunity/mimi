@@ -45,8 +45,8 @@ docker compose -f docker-compose.yml up -d
 | `NEO4J_USER` / `NEO4J_PASSWORD` | Yes | Neo4j credentials |
 | `REDIS_URL` | Yes | Redis with password |
 | `RUST_LOG` | No | `info` recommended in prod |
-| `OLLAMA_API_KEY` | Ollama Cloud only | Selects Ollama Cloud; without it MiMi uses a local Ollama server |
-| `OLLAMA_ENDPOINT` | No | Default `https://ollama.com` with a key, `http://localhost:11434` without |
+| `OLLAMA_API_KEY` | Ollama Cloud only | Sent to Ollama Cloud and to no other server. Alone it makes the cloud a stand-in for the local model |
+| `OLLAMA_ENDPOINT` | No | Default `http://localhost:11434`. Set `https://ollama.com` to make Ollama Cloud the primary |
 | `OLLAMA_MODEL` | No | Default `gemma4:31b` (cloud) or `qwen3.5:4b-q4_K_M` (local) |
 | `OLLAMA_NUM_CTX` / `OLLAMA_THINK` | No | Local tuning, see `OLLAMA-LOCAL.md` |
 | `GEMINI_API_KEY` | Optional | Fallback adapter |
