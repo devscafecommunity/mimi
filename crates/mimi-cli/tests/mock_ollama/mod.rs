@@ -90,6 +90,18 @@ impl MockOllama {
         self.requests.lock().unwrap().clone()
     }
 
+    /// Every text the stand-in was asked to embed so far, in order.
+    pub fn embedded(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .filter(|request| request.starts_with("POST /api/embed"))
+            .filter_map(|request| request.split_once('\n'))
+            .map(|(_, body)| serde_json::from_str::<Value>(body).expect("embed body is JSON"))
+            .flat_map(|body| body["input"].as_array().cloned().unwrap_or_default())
+            .filter_map(|input| input.as_str().map(str::to_string))
+            .collect()
+    }
+
     /// The JSON bodies of the `/api/chat` calls received so far.
     pub fn chats(&self) -> Vec<Value> {
         self.requests()
@@ -105,6 +117,50 @@ impl MockOllama {
 struct Seen {
     requests: Arc<Mutex<Vec<String>>>,
     headers: Arc<Mutex<Vec<String>>>,
+}
+
+/// Points the binary at a graph database that is not there, whatever runs on this
+/// machine: a test without Neo4j must not find one.
+pub const NO_GRAPH: (&str, &str) = ("NEO4J_URI", "bolt://127.0.0.1:1");
+
+/// Size of the stand-in's embedding vectors.
+pub const EMBEDDING_DIMENSIONS: usize = 512;
+/// The largest prime below the size of the vector.
+const BUCKETS: u64 = 509;
+
+/// The stand-in's embedding of a text: its words counted into buckets, so two texts
+/// that share words are close and the same text always gets the same vector.
+pub fn word_vector(text: &str) -> Vec<f32> {
+    let mut vector = vec![0.0; EMBEDDING_DIMENSIONS];
+    let lowered = text.to_lowercase();
+    let words = lowered
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| word.chars().count() > 2);
+    for word in words {
+        let hash = word.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        // The low bits of this hash repeat between short words ("door" and "dog"): the
+        // high bits are folded in and the bucket is taken modulo a prime.
+        let mixed = hash ^ (hash >> 29);
+        vector[(mixed % BUCKETS) as usize] += 1.0;
+    }
+    vector
+}
+
+/// The answer to an `/api/embed` request: one vector per input, in order.
+fn embeddings(request: &str) -> Value {
+    let request: Value = serde_json::from_str(request).unwrap_or_default();
+    let vectors: Vec<Vec<f32>> = request["input"]
+        .as_array()
+        .map(|inputs| {
+            inputs
+                .iter()
+                .map(|input| word_vector(input.as_str().unwrap_or_default()))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({ "embeddings": vectors })
 }
 
 /// A local address nothing listens on: reserved by binding it, then released.
@@ -162,11 +218,7 @@ fn answer(mut connection: TcpStream, chat: &Chat, seen: &Seen) -> std::io::Resul
     let is_embed = request_line.contains("/api/embed");
     match (is_chat, is_embed) {
         (true, _) => chat.respond(&mut connection, &mut reader, &body),
-        (_, true) => send(
-            &mut connection,
-            "200 OK",
-            r#"{"embeddings":[[0.25,0.5,0.75]]}"#,
-        ),
+        (_, true) => send(&mut connection, "200 OK", &embeddings(&body).to_string()),
         _ => send(&mut connection, "200 OK", r#"{"models":[]}"#),
     }
 }

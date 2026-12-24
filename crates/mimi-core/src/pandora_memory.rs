@@ -328,12 +328,13 @@ fn as_floats(vector: &[f32]) -> Vec<f64> {
 }
 
 fn memory_of(row: &neo4rs::Row) -> MemoryResult<Memory> {
-    let created_secs = row.get::<i64>("created_at").unwrap_or(0);
+    // Milliseconds: memories told in the same second still have an order.
+    let created_millis = row.get::<i64>("created_at").unwrap_or(0);
     Ok(Memory {
         id: row.get::<String>("id").map_err(store)?,
         text: row.get::<String>("text").map_err(store)?,
         created_at: Utc
-            .timestamp_opt(created_secs, 0)
+            .timestamp_millis_opt(created_millis)
             .single()
             .unwrap_or_default(),
     })
@@ -419,7 +420,7 @@ async fn graph_remember(
             .to_string(),
     )
     .param("id", memory_id(text))
-    .param("now", Utc::now().timestamp())
+    .param("now", Utc::now().timestamp_millis())
     .param("text", text)
     .param("embedding", as_floats(embedding.vector));
 

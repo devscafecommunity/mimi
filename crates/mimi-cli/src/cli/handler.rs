@@ -10,6 +10,7 @@ use std::time::Duration;
 use crate::cli::error::{CliError, CliResult, EXIT_SUCCESS};
 use crate::cli::{Commands, Formatter, GlobalOpts, OutputFormat, Priority};
 use crate::config::ConfigLoader;
+use crate::memory::{self, RecallSettings};
 use crate::repl::ReplConfig;
 use mimi_core::{
     circuit_breakers, connect_zenoh_if_requested, flush_with_retry, intervention_context,
@@ -188,6 +189,10 @@ impl CommandHandler {
                 }
             },
 
+            Some(Commands::Memory { subcommand }) => {
+                crate::cli::memory_commands::run(self, subcommand).await
+            },
+
             Some(Commands::Daemon) => self.handle_daemon().await,
 
             Some(Commands::Repl {
@@ -273,8 +278,13 @@ impl CommandHandler {
             || async {
                 let context_bundle =
                     pandora_context_with_fallback(&breakers.pandora, &pandora, task, 10, 2).await;
+                let remembered =
+                    memory::for_prompt(&pandora, &adapters, task, RecallSettings::from_env()).await;
 
-                let system_context = context_bundle.as_ref().map(|b| b.prompt_block.clone());
+                let system_context = memory::joined([
+                    context_bundle.as_ref().map(|b| b.prompt_block.clone()),
+                    remembered,
+                ]);
 
                 // Kept as an `AdapterError` so the exit code can tell failures apart.
                 let request = AiRequest {
@@ -328,7 +338,7 @@ impl CommandHandler {
         let adapters = self.adapter_chain()?;
         let breakers = circuit_breakers();
 
-        let (context_bundle, pandora) = if include_context {
+        let (context_bundle, remembered, pandora) = if include_context {
             let pandora = PandoraClient::new()
                 .await
                 .map_err(|e| CliError::ExecutionError(e.to_string()))?;
@@ -340,13 +350,18 @@ impl CommandHandler {
                 2,
             )
             .await;
-            (bundle, Some(pandora))
+            let remembered =
+                memory::for_prompt(&pandora, &adapters, query, RecallSettings::from_env()).await;
+            (bundle, remembered, Some(pandora))
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let request = AiRequest {
-            system_context: context_bundle.as_ref().map(|b| b.prompt_block.clone()),
+            system_context: memory::joined([
+                context_bundle.as_ref().map(|b| b.prompt_block.clone()),
+                remembered,
+            ]),
             ..AiRequest::new(query)
         };
         let live = streaming.streams(self.global_opts.output, std::io::stdout().is_terminal());
@@ -374,6 +389,10 @@ impl CommandHandler {
 
     pub(crate) fn formatter(&self) -> &Formatter {
         &self.formatter
+    }
+
+    pub(crate) fn output(&self) -> OutputFormat {
+        self.global_opts.output
     }
 
     /// One turn of a conversation: the answer is printed while it is written, unless

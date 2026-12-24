@@ -193,6 +193,14 @@ impl AdapterConfig {
             .unwrap_or(DEFAULT_CONTEXT_TOKENS)
     }
 
+    /// The model this adapter embeds texts with, when it has one: a local Ollama server
+    /// by default, any Ollama server when `OLLAMA_EMBED_MODEL` names a model.
+    pub fn embedding_model_with(&self, lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+        (self.adapter_type == "ollama")
+            .then(|| OllamaMode::for_endpoint(self.endpoint.as_deref().unwrap_or_default()))
+            .and_then(|mode| mode.embedding_model(lookup))
+    }
+
     /// How error messages name this adapter: the endpoint tells two Ollama servers apart.
     pub fn label(&self) -> String {
         match (self.adapter_type.as_str(), self.endpoint.as_deref()) {

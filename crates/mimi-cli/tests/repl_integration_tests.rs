@@ -4,7 +4,7 @@
 mod mock_ollama;
 
 use assert_cmd::Command;
-use mock_ollama::{closed_port_url, messages, MockOllama};
+use mock_ollama::{closed_port_url, messages, MockOllama, NO_GRAPH};
 use predicates::prelude::*;
 use std::fs;
 use tempfile::tempdir;
@@ -12,8 +12,9 @@ use tempfile::tempdir;
 const REPLY: &str = "pong from the mock model";
 
 /// The variables that point a session at one Ollama endpoint and nothing else.
-fn model_at(endpoint: &str) -> [(&'static str, String); 5] {
+fn model_at(endpoint: &str) -> [(&'static str, String); 6] {
     [
+        (NO_GRAPH.0, NO_GRAPH.1.to_string()),
         ("MIMI_ADAPTER_TYPE", "ollama".to_string()),
         ("MIMI_ADAPTER_ENDPOINT", endpoint.to_string()),
         ("OLLAMA_MODEL", "mock-model".to_string()),
@@ -122,6 +123,62 @@ fn test_status_shows_the_model_and_the_size_of_the_conversation() {
             predicate::str::contains(format!("mock-model at ollama ({}) (reachable)", ollama.url))
                 .and(predicate::str::contains("exchanges: 1, tokens: 20 of 4096")),
         );
+}
+
+#[test]
+fn test_status_says_why_there_is_no_memory() {
+    let ollama = MockOllama::start(REPLY);
+
+    session(&ollama.url, ".status\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(
+            "Memory        off: Neo4j does not answer at {}",
+            NO_GRAPH.1
+        )));
+    session(&ollama.url, ".status\n")
+        .env("MIMI_MEMORY", "off")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Memory        off (MIMI_MEMORY=off)",
+        ));
+}
+
+#[test]
+fn test_without_the_graph_a_message_is_sent_as_it_is() {
+    let ollama = MockOllama::start(REPLY);
+
+    session(&ollama.url, "What is the door code?\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(REPLY));
+
+    let chats = ollama.chats();
+    assert_eq!(messages(&chats[0]), [user("What is the door code?")]);
+    assert_eq!(ollama.embedded(), Vec::<String>::new());
+}
+
+#[test]
+fn test_remember_needs_a_text_and_the_graph() {
+    let ollama = MockOllama::start(REPLY);
+
+    session(&ollama.url, ".remember\n")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("usage: .remember <TEXT>"));
+    // The failure is reported and the session goes on to the next line.
+    session(
+        &ollama.url,
+        ".remember The door code is 5829.\nversion --short\n",
+    )
+    .assert()
+    .success()
+    .stdout(predicate::str::starts_with("v"))
+    .stderr(predicate::str::contains("memories are kept in Neo4j"));
+    session(&ollama.url, ".remember The door code is 5829.\n")
+        .assert()
+        .code(4);
 }
 
 #[test]

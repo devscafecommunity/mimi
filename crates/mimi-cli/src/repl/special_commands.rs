@@ -13,6 +13,8 @@ pub enum SpecialCommand {
     Config(Vec<String>),
     /// Show this many of the last lines typed.
     History(usize),
+    /// Keep a text for later sessions.
+    Remember(String),
     Exit,
 }
 
@@ -75,6 +77,12 @@ const SPECS: &[Spec] = &[
             [count] => count.parse().ok().map(SpecialCommand::History),
             _ => None,
         },
+    },
+    Spec {
+        names: &[".remember"],
+        usage: ".remember <TEXT>",
+        summary: "Keep a text for later sessions (see also: memory --help)",
+        build: |args| (!args.is_empty()).then(|| SpecialCommand::Remember(args.join(" "))),
     },
     Spec {
         names: &[".exit", ".quit"],
@@ -151,6 +159,10 @@ mod tests {
             ),
             (".history", SpecialCommand::History(20)),
             (".history 30", SpecialCommand::History(30)),
+            (
+                ".remember  The door code   is 5829.",
+                SpecialCommand::Remember("The door code is 5829.".to_string()),
+            ),
             (".exit", SpecialCommand::Exit),
             (".quit", SpecialCommand::Exit),
             ("  .status  ", SpecialCommand::Status),
@@ -180,6 +192,7 @@ mod tests {
             (".config", "usage: .config get|set <KEY> [VALUE]"),
             (".config get", "usage: .config get|set <KEY> [VALUE]"),
             (".config drop key", "usage: .config get|set <KEY> [VALUE]"),
+            (".remember", "usage: .remember <TEXT>"),
             (".exit now", "usage: .exit | .quit"),
         ];
 

@@ -1,7 +1,7 @@
 mod mock_ollama;
 
 use assert_cmd::Command;
-use mock_ollama::{closed_port_url, MockOllama};
+use mock_ollama::{closed_port_url, MockOllama, NO_GRAPH};
 use predicates::prelude::*;
 
 #[test]
@@ -138,7 +138,7 @@ fn test_adapter_test_checks_chat_and_embeddings() {
         .success()
         .stdout(
             predicate::str::contains("mock-model")
-                .and(predicate::str::contains("Embeddings OK: 3 dimensions")),
+                .and(predicate::str::contains("Embeddings OK: 512 dimensions")),
         );
 
     let embeds: Vec<String> = ollama
@@ -213,13 +213,20 @@ fn test_query_stream_and_no_stream_cannot_be_combined() {
 
 /// `query` against one Ollama endpoint and nothing else to fall back on.
 fn query_only(endpoint: &str) -> Command {
+    let mut command = mimi_at(endpoint);
+    command.args(["query", "test query"]);
+    command
+}
+
+/// `mimi` with the stand-in at `endpoint` as its only model server, and no graph.
+fn mimi_at(endpoint: &str) -> Command {
     let mut command = Command::cargo_bin("mimi").unwrap();
     command
-        .args(["query", "test query"])
         .env("MIMI_ADAPTER_TYPE", "ollama")
         .env("MIMI_ADAPTER_ENDPOINT", endpoint)
         .env("OLLAMA_MODEL", "mock-model")
-        .env("MIMI_ADAPTER_FALLBACK", "off");
+        .env("MIMI_ADAPTER_FALLBACK", "off")
+        .env(NO_GRAPH.0, NO_GRAPH.1);
     command
 }
 
@@ -292,4 +299,58 @@ fn test_output_format_json() {
         .args(["--output", "json", "debug", "status"])
         .assert()
         .success();
+}
+
+#[test]
+fn test_memory_commands_need_the_graph_and_say_so() {
+    let ollama = MockOllama::start("unused");
+    let commands: [&[&str]; 4] = [
+        &["memory", "add", "The door code is 5829."],
+        &["memory", "search", "door code"],
+        &["memory", "list"],
+        &["memory", "reembed"],
+    ];
+
+    for command in commands {
+        mimi_at(&ollama.url)
+            .args(command)
+            .assert()
+            .code(4)
+            .stdout(predicate::str::is_empty())
+            .stderr(
+                predicate::str::contains("memories are kept in Neo4j")
+                    .and(predicate::str::contains(NO_GRAPH.1)),
+            );
+    }
+    // Nothing was embedded for a store that is not there.
+    assert_eq!(ollama.embedded(), Vec::<String>::new());
+}
+
+#[test]
+fn test_memory_help_lists_what_can_be_done_with_memories() {
+    Command::cargo_bin("mimi")
+        .unwrap()
+        .args(["memory", "--help"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("add")
+                .and(predicate::str::contains("search"))
+                .and(predicate::str::contains("list"))
+                .and(predicate::str::contains("forget"))
+                .and(predicate::str::contains("reembed")),
+        );
+}
+
+#[test]
+fn test_exec_without_the_graph_answers_and_asks_for_no_embedding() {
+    let ollama = MockOllama::start("pong from the mock model");
+
+    mimi_at(&ollama.url)
+        .args(["exec", "What is the door code?"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("pong from the mock model"));
+
+    assert_eq!(ollama.embedded(), Vec::<String>::new());
 }

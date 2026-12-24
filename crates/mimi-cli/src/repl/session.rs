@@ -12,6 +12,8 @@ use crate::cli::error::{
     CliError, CliResult, EXIT_GENERAL_ERROR, EXIT_INTERRUPTED, EXIT_SUCCESS, EXIT_USAGE_ERROR,
 };
 use crate::cli::{CommandHandler, Commands};
+use crate::memory::{self, RecallSettings};
+use mimi_core::PandoraClient;
 
 const PROMPT: &str = "mimi> ";
 const CONTINUATION_PROMPT: &str = "... ";
@@ -62,6 +64,8 @@ pub async fn run(handler: &CommandHandler, config: ReplConfig) -> CliResult<i32>
         cli_commands,
         interactive,
         status: EXIT_SUCCESS,
+        pandora: None,
+        recall: RecallSettings::from_env(),
     };
 
     let ended = session.run(script).await;
@@ -79,6 +83,9 @@ struct Session<'a> {
     /// A person is typing: show prompts and the banner.
     interactive: bool,
     status: i32,
+    /// Where memories are kept. Opened with the first line that needs it.
+    pandora: Option<PandoraClient>,
+    recall: RecallSettings,
 }
 
 impl Session<'_> {
@@ -207,6 +214,10 @@ impl Session<'_> {
             SpecialCommand::Clear => clear_screen(),
             SpecialCommand::Config(args) => self.cli(with_first("config", args)).await?,
             SpecialCommand::History(count) => self.show_history(count),
+            SpecialCommand::Remember(text) => {
+                self.cli(vec!["memory".to_string(), "add".to_string(), text])
+                    .await?
+            },
         };
         Ok(Outcome::Status(status))
     }
@@ -215,8 +226,10 @@ impl Session<'_> {
     /// is printed as it arrives and then becomes part of the conversation.
     async fn chat(&mut self, message: String) -> CliResult<i32> {
         let adapters = self.handler.adapter_chain()?;
+        let remembered = self.remembered(&adapters, &message).await?;
         let request = AiRequest {
             history: self.conversation.history(),
+            system_context: remembered,
             ..AiRequest::new(message.as_str())
         };
         let response = self.handler.converse(&adapters, request).await?;
@@ -236,6 +249,30 @@ impl Session<'_> {
             );
         }
         Ok(EXIT_SUCCESS)
+    }
+
+    /// What the memories add to the system context of `message`.
+    async fn remembered(
+        &mut self,
+        adapters: &[AdapterConfig],
+        message: &str,
+    ) -> CliResult<Option<String>> {
+        let recall = self.recall;
+        if !recall.enabled {
+            return Ok(None);
+        }
+        Ok(memory::for_prompt(self.pandora().await?, adapters, message, recall).await)
+    }
+
+    /// Pandora, opened once per session. Without Neo4j it holds nothing and costs nothing.
+    async fn pandora(&mut self) -> CliResult<&PandoraClient> {
+        if self.pandora.is_none() {
+            let opened = PandoraClient::new()
+                .await
+                .map_err(|error| CliError::ExecutionError(error.to_string()))?;
+            self.pandora = Some(opened);
+        }
+        Ok(self.pandora.as_ref().expect("opened above"))
     }
 
     /// Runs a `mimi` command in this process, the way a shell would start it.
@@ -258,7 +295,7 @@ impl Session<'_> {
         Box::pin(self.handler.handle(Some(command))).await
     }
 
-    async fn show_status(&self) -> CliResult<i32> {
+    async fn show_status(&mut self) -> CliResult<i32> {
         let adapters = self.handler.adapter_chain()?;
         let (primary, stand_ins) = adapters
             .split_first()
@@ -280,10 +317,14 @@ impl Session<'_> {
             history_budget(&adapters)
         );
 
+        let recall = self.recall;
+        let memory = memory::status_line(self.pandora().await?, &adapters, recall).await;
+
         let rows = [
             ("Model", model.as_str()),
             ("Stand-ins", stand_ins.as_str()),
             ("Conversation", conversation.as_str()),
+            ("Memory", memory.as_str()),
         ];
         println!("{}", self.handler.formatter().format_kv(&rows).trim_end());
         Ok(EXIT_SUCCESS)

@@ -184,6 +184,12 @@ pub enum Commands {
         subcommand: DebugSubcommand,
     },
 
+    /// What MiMi was told to remember (kept in Neo4j, found by meaning)
+    Memory {
+        #[command(subcommand)]
+        subcommand: MemorySubcommand,
+    },
+
     /// Long-running daemon (Pandora flush + Odlaguna supervisor loop)
     Daemon,
 
@@ -228,6 +234,43 @@ pub enum Commands {
         #[arg(long)]
         full: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MemorySubcommand {
+    /// Remember a text
+    Add {
+        /// What to remember, as one argument
+        #[arg(value_name = "TEXT")]
+        text: String,
+    },
+
+    /// Show the memories closest in meaning to a question
+    Search {
+        #[arg(value_name = "QUESTION")]
+        question: String,
+
+        /// How many memories to show at most
+        #[arg(short, long, default_value = "5")]
+        limit: usize,
+    },
+
+    /// List the memories, newest first
+    List {
+        /// How many memories to show at most
+        #[arg(short, long, default_value = "20")]
+        limit: usize,
+    },
+
+    /// Forget one memory
+    Forget {
+        /// The id shown by `add`, `search` and `list`
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+
+    /// Embed every memory again, after changing the embedding model
+    Reembed,
 }
 
 #[derive(Subcommand, Debug)]

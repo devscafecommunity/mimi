@@ -15,6 +15,7 @@ pub mod auth;
 pub mod cli;
 pub mod config;
 pub mod logger;
+pub mod memory;
 pub mod parser;
 pub mod repl;
 pub mod ws;

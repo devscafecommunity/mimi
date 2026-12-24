@@ -209,7 +209,12 @@ async fn neo4j_memories_are_stored_recalled_moved_and_forgotten() {
         })
     );
     let listed = other.memories(10).await.expect("list");
-    assert_eq!(listed.len(), 2);
+    let texts: Vec<&str> = listed.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["the dog is called Faísca", "the door code is 5829"],
+        "newest first, also within one second"
+    );
 
     // Vectors of another model or size are refused, in both directions.
     let other_model = Embedding {
