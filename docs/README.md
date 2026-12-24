@@ -31,6 +31,7 @@ Comprehensive documentation for the MiMi project.
 
 ## M2 Pandora
 
+- [MEMORY.md](./MEMORY.md) — memories: `mimi memory`, recall in prompts, measurements
 - [M2.1-NEO4J-SCHEMA.md](./M2.1-NEO4J-SCHEMA.md) — graph model, DDL, seed
 - [M3.1-DOCKER-ISOLATION.md](./M3.1-DOCKER-ISOLATION.md) — skill worker containers (Ryzu)
 - [M3.2-ODLAGUNA.md](./M3.2-ODLAGUNA.md) — watchdog & timeouts

@@ -93,7 +93,8 @@ ollama ps        # PROCESSOR should read "100% GPU"
 
 `embeddinggemma:300m-qat-q8_0` is the default: multilingual, 768 dimensions, about 0.6 GB of
 VRAM, and it stays on the GPU next to the chat model. It reads at most 2048 tokens per text, so
-longer documents have to be split before they are embedded.
+longer documents have to be split before they are embedded. MiMi uses it for its memories:
+see [MEMORY.md](./MEMORY.md).
 
 It was picked by measuring three candidates on this machine with the chat model loaded, on 24
 questions in Portuguese and English over 24 short texts that are easy to confuse (three

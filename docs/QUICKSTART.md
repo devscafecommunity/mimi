@@ -73,6 +73,13 @@ cargo run -p mimi-cli -- repl
 
 `repl` opens a conversation with the model: type a message, `.help` for the commands, `.exit` to leave ([details](./M1.4.3-REPL-IMPLEMENTATION.md)).
 
+With Neo4j running, MiMi remembers what it is told and uses it in later answers ([details](./MEMORY.md)):
+
+```bash
+cargo run -p mimi-cli -- memory add "O servidor de staging corre na porta 8443."
+cargo run -p mimi-cli -- exec "Em que porta corre o staging?"
+```
+
 `query`, `exec` and `repl` call the local Ollama server by default. With `OLLAMA_API_KEY` set (or in a `.env` file in the project root) Ollama Cloud stands in when the local server cannot answer; `OLLAMA_ENDPOINT=https://ollama.com` makes it the primary.
 
 ## 4. Configuration

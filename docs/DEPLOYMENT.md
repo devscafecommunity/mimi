@@ -43,6 +43,8 @@ docker compose -f docker-compose.yml up -d
 | `ZENOH_CONNECT` | No | Zenoh router locator, `tcp/zenoh:7447` in the compose network. Read with `ZENOH_MODE` when `MIMI_ZENOH=1`; a real session needs a build with the `zenoh-bus` feature |
 | `NEO4J_URI` | Yes | Bolt URI for Pandora |
 | `NEO4J_USER` / `NEO4J_PASSWORD` | Yes | Neo4j credentials |
+| `NEO4J_CONNECT_TIMEOUT_MS` | No | How long a start waits for Neo4j before running without the graph. Default `3000` |
+| `MIMI_MEMORY` / `MIMI_MEMORY_LIMIT` / `MIMI_MEMORY_MIN_SIMILARITY` | No | Memories in prompts, see `MEMORY.md` |
 | `REDIS_URL` | Yes | Redis with password |
 | `RUST_LOG` | No | `info` recommended in prod |
 | `OLLAMA_API_KEY` | Ollama Cloud only | Sent to Ollama Cloud and to no other server. Alone it makes the cloud a stand-in for the local model |

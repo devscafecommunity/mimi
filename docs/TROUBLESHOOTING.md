@@ -34,6 +34,19 @@ On Debian-based images, install `pkg-config` and `libssl-dev` (see root `Dockerf
 - Check logs: `docker logs mimi-neo4j`
 - Default auth: `neo4j` / `mimi-password` (change in production).
 
+**`Pandora Neo4j unavailable at …; using in-memory heatmap only`**
+
+The command still runs, without the graph and without memories. `mimi` tries Neo4j once and
+waits at most `NEO4J_CONNECT_TIMEOUT_MS` (3000) for it.
+
+- `Connection refused`: Neo4j is not running. `docker compose up -d neo4j`.
+- `no answer within 3000 ms`: the server is slow to answer, or `NEO4J_USER` / `NEO4J_PASSWORD`
+  are rejected: the driver retries a rejected login until the wait is over.
+
+**`memories are kept in Neo4j, which does not answer at …`**
+
+The `mimi memory` commands need Neo4j: see the entry above and [MEMORY.md](./MEMORY.md).
+
 **`neo4j-apply-schema.sh`: Connection refused**
 
 Neo4j was still starting. Wait ~30–60s after `docker compose up -d neo4j`, then re-run `./scripts/neo4j-apply-schema.sh` (the script now waits for Bolt automatically).
