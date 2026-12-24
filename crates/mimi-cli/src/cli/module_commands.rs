@@ -198,7 +198,7 @@ async fn asked(handler: &CommandHandler, session: &mut Session, task: &str) -> C
     let structured = |request: AiRequest, schema: Value| async move {
         structured_ai_with_fallback(&breakers.ai, &adapters, request, &schema).await
     };
-    let decision = decide(&tools, task, structured)
+    let decision = decide(&tools, task, &[], structured)
         .await
         .map_err(crate::ai::adapter_to_cli)?;
 

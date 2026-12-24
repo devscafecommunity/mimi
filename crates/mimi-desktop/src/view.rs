@@ -46,6 +46,7 @@ fn header(app: &App) -> Element<'_, Message> {
         text("MiMi").size(18).font(BOLD),
         model(app.status.as_ref()),
         space::horizontal(),
+        modules(app.status.as_ref()),
         memory(app.status.as_ref()),
         new_conversation,
     ]
@@ -88,6 +89,14 @@ fn model(status: Option<&Status>) -> Element<'_, Message> {
 
 fn memory(status: Option<&Status>) -> Element<'_, Message> {
     let line = status.map_or(String::new(), |status| format!("Memory: {}", status.memory));
+    text(line).size(12).color(style::TEXT_FAINT).into()
+}
+
+/// Which modules were found, so the user knows what MiMi can be asked to use.
+fn modules(status: Option<&Status>) -> Element<'_, Message> {
+    let line = status.map_or(String::new(), |status| {
+        format!("Modules: {}", status.modules)
+    });
     text(line).size(12).color(style::TEXT_FAINT).into()
 }
 

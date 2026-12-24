@@ -3711,7 +3711,9 @@ dependencies = [
  "iced_test",
  "mimi-cli",
  "mimi-core",
+ "mimi-modules",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

@@ -17,6 +17,8 @@ use mimi_cli::repl::Conversation;
 use mimi_core::{circuit_breakers, PandoraClient};
 use tokio::sync::OnceCell;
 
+use crate::tools::ModuleTools;
+
 /// A message to answer, with the conversation it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Turn {
@@ -49,6 +51,8 @@ pub struct Status {
     /// Why the model server cannot be asked, when it cannot.
     pub trouble: Option<String>,
     pub memory: String,
+    /// How many modules were found, and which.
+    pub modules: String,
 }
 
 pub trait Brain: Send + Sync + 'static {
@@ -64,6 +68,9 @@ pub struct Mimi {
     /// Where memories are kept. Opened with the first turn or status that needs it.
     pandora: Arc<OnceCell<PandoraClient>>,
     recall: RecallSettings,
+    /// The modules found and their tools, discovered once and kept for the window's
+    /// whole life: adding a module needs a restart, like the recipients list does.
+    modules: Arc<OnceCell<ModuleTools>>,
 }
 
 impl Mimi {
@@ -71,6 +78,7 @@ impl Mimi {
         Mimi {
             pandora: Arc::default(),
             recall: RecallSettings::from_env(),
+            modules: Arc::default(),
         }
     }
 
@@ -79,6 +87,10 @@ impl Mimi {
             .get_or_try_init(PandoraClient::new)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    async fn modules(&self) -> &ModuleTools {
+        self.modules.get_or_init(ModuleTools::discover).await
     }
 
     async fn check(&self) -> Status {
@@ -94,6 +106,7 @@ impl Mimi {
             model: primary.described(),
             trouble: health(primary).await.err(),
             memory: self.memory(&adapters).await,
+            modules: self.modules().await.summary(),
         }
     }
 
@@ -114,9 +127,19 @@ impl Mimi {
             Ok(adapters) => adapters,
             Err(trouble) => return Event::Failed(trouble),
         };
+        let used = self
+            .modules()
+            .await
+            .maybe_use(&turn.message, &turn.history, &adapters)
+            .await;
+        let remembered = self.remembered(&adapters, &turn.message).await;
+        let system_context = join(
+            used.as_ref().map(|used| used.context.as_str()),
+            remembered.as_deref(),
+        );
         let request = AiRequest {
             history: turn.history,
-            system_context: self.remembered(&adapters, &turn.message).await,
+            system_context,
             ..AiRequest::new(turn.message)
         };
 
@@ -157,11 +180,21 @@ impl Status {
             model: "no model".to_string(),
             trouble: Some(trouble),
             memory: "off".to_string(),
+            modules: "not looked at: no model is configured".to_string(),
         }
     }
 }
 
-/// The adapters to ask, in order, as the configuration and the environment say now.
+/// `system_context` is everything there is to say before the user's message: the
+/// result of a module tool used this turn, and what the memories add, in that order.
+fn join(tool_context: Option<&str>, memory_context: Option<&str>) -> Option<String> {
+    match (tool_context, memory_context) {
+        (Some(tool), Some(memory)) => Some(format!("{tool}\n\n{memory}")),
+        (Some(tool), None) => Some(tool.to_string()),
+        (None, memory) => memory.map(str::to_string),
+    }
+}
+
 fn adapters() -> Result<Vec<AdapterConfig>, String> {
     let file = ConfigLoader::load(None).map_err(|error| error.to_string())?;
     resolve_adapter_chain(&file).map_err(|error| error.to_string())

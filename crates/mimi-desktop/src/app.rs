@@ -408,6 +408,7 @@ mod tests {
                 model: MODEL.to_string(),
                 trouble: self.trouble.clone(),
                 memory: "3 memories".to_string(),
+                modules: "none found".to_string(),
             };
             async move { status }.boxed()
         }

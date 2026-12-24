@@ -90,7 +90,16 @@ $ mimi modules call example add '{"a": 2, "b": 40}'
 $ mimi modules ask example "What is 7 plus 35?"
 add
 42
+
+$ mimi play mindustry --task "Keep the core alive and growing" --turns 20
+Turn 1: build_candidates
+3 places to build mechanical-drill, closest to the core first: (18, 15), (12, 15), (16, 11)
 ```
+
+`mimi play` deixa o modelo escolher e correr uma ferramenta do módulo, turno a turno,
+em vez de uma pessoa nomear uma de cada vez. A app desktop faz o mesmo dentro da própria
+conversa, sem painel nenhum: diz o que fizeste ("entrei no jogo na porta 6859, diz oi")
+e o modelo decide se vale a pena usar uma ferramenta e com que argumentos.
 
 Para escrever um módulo, copia `modules/example/`. Os detalhes estão em
 [docs/MODULES.md](./docs/MODULES.md).

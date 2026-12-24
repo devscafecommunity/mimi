@@ -26,6 +26,12 @@ file in the directory it starts from is read.
   ([MEMORY.md](./MEMORY.md)). The bar at the top says how many there are, or why there are none.
   Memories are added with `mimi memory add` or `.remember` in a session; the window does not
   add any yet.
+- **It can use module tools mid-conversation.** No separate panel to connect anything: say what
+  you did ("entrei no jogo na porta 6859, diz oi") and the model decides, from the message,
+  whether one of the installed modules' tools ([MODULES.md](./MODULES.md)) is worth using right
+  now, runs it, and the answer talks about what happened in its own words. The bar at the top
+  says how many modules were found. A module is discovered once, when first needed: installing
+  one needs a restart of the window.
 - **The answer can be stopped** with the Stop button or Esc. What was written stays on screen
   and is left out of the conversation, so the model is not sent half an answer later.
 - **The bar at the top shows the model that answers** and whether its server can be asked. When
@@ -48,6 +54,7 @@ The crate is `crates/mimi-desktop`, on [iced](https://iced.rs) 0.14.
 | File | What is in it |
 |------|---------------|
 | `brain.rs` | `Brain`, the trait the window talks to (`status`, and `answer` as a stream of `Piece`, `Done` or `Failed`), and `Mimi`, which implements it with the adapters and memories of `mimi-cli` |
+| `tools.rs` | `ModuleTools`: discovers the installed modules once, and lets the model decide whether to use one of their tools before a turn is answered |
 | `app.rs` | The state of the window and what each message does to it |
 | `view.rs` | What the window looks like |
 | `style.rs` | Palette and widget styles |
@@ -64,6 +71,8 @@ cargo test -p mimi-desktop
   and what is on screen, through iced's simulator.
 - `tests/brain_with_stand_in.rs`: the real `Mimi` against the local stand-in for the model
   server, from a turn to its events.
+- `tests/brain_with_modules.rs`: the real `Mimi` deciding whether to use a module's tool,
+  against the shipped `example` module and the local stand-in.
 - `tests/brain_live.rs` (ignored): the real `Mimi` against the local model.
 
 The simulator draws with the software renderer (`ICED_TEST_BACKEND=tiny-skia`, set in

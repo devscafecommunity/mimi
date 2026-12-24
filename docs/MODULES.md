@@ -198,16 +198,22 @@ Asked to build mechanical-drill at (18, 15); it takes a moment.
   printed and the next turn is still tried; the command only fails outright before the
   first turn, for a module that is not there or cannot be started.
 
+The desktop app (`crates/mimi-desktop`, [DESKTOP.md](./DESKTOP.md)) does the same thing
+inside the conversation itself: no separate panel to connect a module. Say what you
+did ("entrei no jogo na porta 6859, diz oi") and the model decides whether a tool is
+worth using and with what arguments; `mindustry`'s tools take an optional `host`/`port`
+for exactly this, overriding the manifest's default for that one call.
+
 ## Modules shipped with MiMi
 
 - `modules/example`: says a text back, adds two numbers. The one to copy to write a
   module of your own.
 - `modules/mindustry`: reads a running [Mindustry](https://mindustrygame.github.io/)
-  game's state and talks in its chat, through the
+  game's state, talks in its chat, and builds, through the
   [`mimi-gateway`](https://github.com/LyeZinho/mindustry-ia-inteface-mod) mod — the
   game side has to be running separately, with that mod loaded. Its own
-  `modules/mindustry/README.md` has the setup. Reading and talking only: nothing here
-  builds, moves a unit, or decides anything yet.
+  `modules/mindustry/README.md` has the setup. Every tool takes an optional `host`/
+  `port`, for a game started on another address than `MINDUSTRY_HOST`/`MINDUSTRY_PORT`.
 
 ## Tested with
 

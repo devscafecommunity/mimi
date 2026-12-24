@@ -63,10 +63,16 @@ fn empty_object() -> Value {
     json!({})
 }
 
-/// Asks `structured` to choose one of `tools` for `task`. `structured` is the structured
-/// call of the adapter chain, taken as a closure so this does not depend on the chain
-/// itself.
-pub async fn decide<F, Fut>(tools: &[Tool], task: &str, structured: F) -> AdapterResult<Decision>
+/// Asks `structured` to choose one of `tools` for `task`. `history` is what was said
+/// before, for a `decide` call inside a conversation (empty for a one-off task).
+/// `structured` is the structured call of the adapter chain, taken as a closure so
+/// this does not depend on the chain itself.
+pub async fn decide<F, Fut>(
+    tools: &[Tool],
+    task: &str,
+    history: &[crate::ai::Exchange],
+    structured: F,
+) -> AdapterResult<Decision>
 where
     F: FnOnce(AiRequest, Value) -> Fut,
     Fut: std::future::Future<Output = AdapterResult<Value>>,
@@ -79,6 +85,7 @@ where
 
     let mut request = AiRequest::new(prompt(tools, task));
     request.system_context = Some(SYSTEM_CONTEXT.to_string());
+    request.history = history.to_vec();
     let document = structured(request, schema(tools)).await?;
 
     let Answer {
@@ -139,7 +146,7 @@ mod tests {
             ))
         };
 
-        let decision = decide(&tools(), "What is 2 plus 40?", structured)
+        let decision = decide(&tools(), "What is 2 plus 40?", &[], structured)
             .await
             .unwrap();
 
@@ -165,7 +172,7 @@ mod tests {
             })))
         };
 
-        let decision = decide(&tools(), "say hi", structured).await.unwrap();
+        let decision = decide(&tools(), "say hi", &[], structured).await.unwrap();
 
         assert_eq!(decision.reason.as_deref(), Some("it only needs to answer"));
     }
@@ -176,7 +183,7 @@ mod tests {
             std::future::ready(Ok(json!({ "tool": "dig", "arguments": {} })))
         };
 
-        let error = decide(&tools(), "dig a hole", structured)
+        let error = decide(&tools(), "dig a hole", &[], structured)
             .await
             .unwrap_err();
 
@@ -191,7 +198,7 @@ mod tests {
     async fn an_answer_that_is_not_the_document_asked_for_is_refused() {
         let missing_tool =
             |_: AiRequest, _: Value| std::future::ready(Ok(json!({ "arguments": {} })));
-        let error = decide(&tools(), "x", missing_tool).await.unwrap_err();
+        let error = decide(&tools(), "x", &[], missing_tool).await.unwrap_err();
         assert!(
             error.to_string().contains("not the document asked for"),
             "{error}"
@@ -202,7 +209,7 @@ mod tests {
     async fn arguments_left_out_default_to_an_empty_object() {
         let structured = |_: AiRequest, _: Value| std::future::ready(Ok(json!({ "tool": "echo" })));
 
-        let decision = decide(&tools(), "x", structured).await.unwrap();
+        let decision = decide(&tools(), "x", &[], structured).await.unwrap();
 
         assert_eq!(decision.arguments, json!({}));
     }
@@ -211,7 +218,7 @@ mod tests {
     async fn a_module_with_no_tools_is_not_asked() {
         let structured = |_: AiRequest, _: Value| std::future::ready(Ok(json!({})));
 
-        let error = decide(&[], "x", structured).await.unwrap_err();
+        let error = decide(&[], "x", &[], structured).await.unwrap_err();
 
         assert!(
             error.to_string().contains("no tools to choose from"),
@@ -225,7 +232,7 @@ mod tests {
             std::future::ready(Err(AdapterError::NetworkError("down".to_string())))
         };
 
-        let error = decide(&tools(), "x", structured).await.unwrap_err();
+        let error = decide(&tools(), "x", &[], structured).await.unwrap_err();
 
         assert!(matches!(error, AdapterError::NetworkError(_)));
     }

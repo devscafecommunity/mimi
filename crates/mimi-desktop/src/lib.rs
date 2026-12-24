@@ -6,6 +6,7 @@
 mod app;
 mod brain;
 mod style;
+mod tools;
 mod view;
 
 use std::sync::Arc;

@@ -78,9 +78,14 @@ async fn play_turn(
     let structured = |request: AiRequest, schema: Value| async move {
         structured_ai_with_fallback(&breakers.ai, &adapters, request, &schema).await
     };
-    let decision = decide(&decidable, &prompt(task, context.as_deref()), structured)
-        .await
-        .map_err(crate::ai::adapter_to_cli)?;
+    let decision = decide(
+        &decidable,
+        &prompt(task, context.as_deref()),
+        &[],
+        structured,
+    )
+    .await
+    .map_err(crate::ai::adapter_to_cli)?;
 
     let outcome = session.call(&decision.tool, decision.arguments).await?;
     session.close().await;

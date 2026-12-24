@@ -19,6 +19,10 @@ fn shipped() -> PathBuf {
 /// mock mod without two tests racing over one port (a module's env comes only from
 /// its own manifest, never from the `mimi` process's own environment).
 fn pointed_at(port: u16) -> PathBuf {
+    pointed_at_host("127.0.0.1", port)
+}
+
+fn pointed_at_host(host: &str, port: u16) -> PathBuf {
     let root = tempfile::tempdir().unwrap().keep();
     let dir = root.join("mindustry");
     std::fs::create_dir_all(&dir).unwrap();
@@ -27,7 +31,7 @@ fn pointed_at(port: u16) -> PathBuf {
         "description = 'Reads the Mindustry game state (mimi-gateway mod) and talks in its chat'\n\
          command = ['python3', {:?}]\n\
          [env]\n\
-         MINDUSTRY_HOST = '127.0.0.1'\n\
+         MINDUSTRY_HOST = {host:?}\n\
          MINDUSTRY_PORT = '{port}'\n\
          MINDUSTRY_CONNECT_TIMEOUT = '2'\n",
         server.to_str().unwrap()
@@ -38,9 +42,13 @@ fn pointed_at(port: u16) -> PathBuf {
 
 /// `mimi modules ...` against a `mindustry` module pointed at a mock mod on `port`.
 fn modules(port: u16, args: &[&str]) -> Command {
+    modules_pointed_at(pointed_at(port), args)
+}
+
+fn modules_pointed_at(root: PathBuf, args: &[&str]) -> Command {
     let mut command = Command::cargo_bin("mimi").unwrap();
     command
-        .env("MIMI_MODULES_DIR", pointed_at(port))
+        .env("MIMI_MODULES_DIR", root)
         .arg("modules")
         .args(args);
     command
@@ -105,12 +113,12 @@ fn test_the_module_offers_four_tools() {
         .assert()
         .success()
         .stdout(
-            "state()  A summary of the Mindustry game: wave, core health, power, resources held, \
+            "state([host], [port])  A summary of the Mindustry game: wave, core health, power, resources held, \
              building and unit counts, with the mod's full state as data.\n\
-             chat(text)  Says a text in the game's chat.\n\
-             build_candidates(block)  Where a block could be built near the core, closest first. \
+             chat([host], [port], text)  Says a text in the game's chat.\n\
+             build_candidates(block, [host], [port])  Where a block could be built near the core, closest first. \
              Use the (x, y) it gives with the `build` tool.\n\
-             build(block, [rotation], x, y)  Builds a block at (x, y) from build_candidates. Costs \
+             build(block, [host], [port], [rotation], x, y)  Builds a block at (x, y) from build_candidates. Costs \
              the block's resources at once; it takes a moment to finish.\n",
         );
 }
@@ -351,4 +359,62 @@ fn test_build_without_coordinates_fails_without_reaching_the_mod() {
 
 fn closed_port() -> u16 {
     mock_mindustry::closed_port()
+}
+
+#[test]
+fn test_an_argument_port_overrides_the_manifest_s_default_for_that_call_only() {
+    // The manifest points at a port nothing listens on; the call itself names the
+    // real one, the way a model told of a game started on another port would.
+    let mock = MockMindustry::start(&state(json!({})));
+
+    modules(
+        closed_port(),
+        &[
+            "call",
+            "mindustry",
+            "chat",
+            &format!(r#"{{"text": "oi", "port": {}}}"#, mock.port),
+        ],
+    )
+    .assert()
+    .success()
+    .stdout("Sent to the game's chat: oi\n");
+
+    assert_eq!(mock.received(), ["MSG;oi"]);
+}
+
+#[test]
+fn test_an_argument_host_overrides_the_manifest_s_default_for_that_call_only() {
+    // The manifest points at a host that cannot be resolved; the call itself gives the
+    // real one. A host that fails to resolve is refused at once, without a network wait.
+    let mock = MockMindustry::start(&state(json!({})));
+
+    modules_pointed_at(
+        pointed_at_host("no-such-host.invalid", closed_port()),
+        &[
+            "call",
+            "mindustry",
+            "chat",
+            &format!(
+                r#"{{"text": "oi", "host": "127.0.0.1", "port": {}}}"#,
+                mock.port
+            ),
+        ],
+    )
+    .assert()
+    .success()
+    .stdout("Sent to the game's chat: oi\n");
+}
+
+#[test]
+fn test_without_an_argument_port_the_manifest_s_default_is_used() {
+    let mock = MockMindustry::start(&state(json!({})));
+
+    modules(
+        mock.port,
+        &["call", "mindustry", "chat", r#"{"text": "oi"}"#],
+    )
+    .assert()
+    .success()
+    .stdout("Sent to the game's chat: oi\n");
 }

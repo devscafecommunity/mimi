@@ -28,12 +28,15 @@ class GameUnreachable(Exception):
     """The mod could not be reached, or did not answer as expected."""
 
 
-def connect():
+def connect(arguments=None):
+    arguments = arguments or {}
+    host = str(arguments.get("host") or HOST)
+    port = int(arguments.get("port") or PORT)
     try:
-        return socket.create_connection((HOST, PORT), timeout=CONNECT_TIMEOUT)
+        return socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
     except OSError as error:
         raise GameUnreachable(
-            f"could not connect to the Mindustry mod at {HOST}:{PORT} ({error}); "
+            f"could not connect to the Mindustry mod at {host}:{port} ({error}); "
             "is the game (or a dedicated server) running with the mimi-gateway mod "
             "loaded?"
         ) from error
@@ -97,8 +100,8 @@ def describe(summary):
     return "\n".join(lines)
 
 
-def get_state(_arguments):
-    sock = connect()
+def get_state(arguments):
+    sock = connect(arguments)
     try:
         state = read_state(sock)
     finally:
@@ -116,7 +119,7 @@ def send_chat(arguments):
         return failure("chat needs a non-empty `text`")
     # The mod rejoins everything after the command name with ";", so a message that
     # itself has a ";" in it comes through whole.
-    sock = connect()
+    sock = connect(arguments)
     try:
         sock.sendall(f"MSG;{text}\n".encode("utf-8"))
         # A moment for the mod to read it before the socket is closed.
@@ -162,7 +165,7 @@ def build_candidates(arguments):
     if not block:
         return failure("build_candidates needs a `block`")
 
-    sock = connect()
+    sock = connect(arguments)
     try:
         core = read_state(sock).get("core", {})
         sock.sendall(f"GET_BUILD_CANDIDATES;{block}\n".encode("utf-8"))
@@ -205,7 +208,7 @@ def build(arguments):
     except (TypeError, ValueError):
         rotation = 0
 
-    sock = connect()
+    sock = connect(arguments)
     try:
         sock.sendall(f"BUILD;{block};{x};{y};{rotation}\n".encode("utf-8"))
         time.sleep(0.3)
@@ -225,19 +228,27 @@ def build(arguments):
     return {"content": [{"type": "text", "text": f"Asked to build {block} at ({x}, {y}); it takes a moment."}]}
 
 
+HOST_PORT_PROPERTIES = {
+    "host": {"type": "string", "description": "Override MINDUSTRY_HOST for this call, e.g. when told a new game's address"},
+    "port": {"type": "integer", "description": "Override MINDUSTRY_PORT for this call, e.g. when told a new game's port"},
+}
+
 TOOLS = {
     "state": {
         "run": get_state,
         "description": "A summary of the Mindustry game: wave, core health, power, "
         "resources held, building and unit counts, with the mod's full state as data.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "inputSchema": {"type": "object", "properties": dict(HOST_PORT_PROPERTIES)},
     },
     "chat": {
         "run": send_chat,
         "description": "Says a text in the game's chat.",
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string", "description": "What to say"}},
+            "properties": {
+                "text": {"type": "string", "description": "What to say"},
+                **HOST_PORT_PROPERTIES,
+            },
             "required": ["text"],
         },
     },
@@ -247,7 +258,10 @@ TOOLS = {
         "Use the (x, y) it gives with the `build` tool.",
         "inputSchema": {
             "type": "object",
-            "properties": {"block": {"type": "string", "description": "Name of the block, e.g. copper-wall"}},
+            "properties": {
+                "block": {"type": "string", "description": "Name of the block, e.g. copper-wall"},
+                **HOST_PORT_PROPERTIES,
+            },
             "required": ["block"],
         },
     },
@@ -262,6 +276,7 @@ TOOLS = {
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
                 "rotation": {"type": "integer", "description": "0 to 3, default 0"},
+                **HOST_PORT_PROPERTIES,
             },
             "required": ["block", "x", "y"],
         },
