@@ -5,7 +5,10 @@ use chrono::{DateTime, Utc};
 use neo4rs::{Graph, Query};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpStream;
 use tokio::sync::Mutex;
+use tokio::time::timeout;
 
 pub const MIMI_CHECKPOINT_METADATA_ID: &str = "meta:mimi-checkpoint";
 
@@ -98,9 +101,68 @@ pub struct ContextBundle {
     pub prompt_block: String,
 }
 
-enum PandoraBackend {
+pub(crate) enum PandoraBackend {
     Mock,
     Neo4j(Graph),
+}
+
+/// How long Pandora waits for Neo4j to answer before it runs on memory alone.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const CONNECT_TIMEOUT_VAR: &str = "NEO4J_CONNECT_TIMEOUT_MS";
+const BOLT_PORT: u16 = 7687;
+
+/// The wait for Neo4j: `NEO4J_CONNECT_TIMEOUT_MS` when it is a number above zero.
+fn connect_timeout_with(lookup: impl Fn(&str) -> Option<String>) -> Duration {
+    lookup(CONNECT_TIMEOUT_VAR)
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map_or(CONNECT_TIMEOUT, Duration::from_millis)
+}
+
+/// Host and port of a Bolt address such as `bolt://neo4j:7687` or `neo4j+s://db.example`.
+fn bolt_address(uri: &str) -> (String, u16) {
+    let authority = uri.split_once("://").map_or(uri, |(_, rest)| rest);
+    let authority = authority.split(['/', '?']).next().unwrap_or(authority);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+
+    // An IPv6 address is written in brackets, so its own colons are not the port's.
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (host, port.parse().ok()),
+        _ => (authority, None),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    (host.to_string(), port.unwrap_or(BOLT_PORT))
+}
+
+/// Opens the graph, or says why not within `wait`.
+///
+/// The driver retries a refused connection for a minute. A server that is not there is
+/// found out first, with one connection attempt that fails at once.
+async fn connect(config: &Neo4jConfig, wait: Duration) -> std::result::Result<Graph, String> {
+    let (host, port) = bolt_address(&config.uri);
+    let opened = async {
+        TcpStream::connect((host.as_str(), port))
+            .await
+            .map_err(|err| err.to_string())?;
+        let graph = Graph::new(&config.uri, &config.username, &config.password)
+            .await
+            .map_err(|err| err.to_string())?;
+        graph
+            .run(Query::new("RETURN 1 AS ok".to_string()))
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(graph)
+    };
+
+    timeout(wait, opened).await.unwrap_or_else(|_| {
+        // The driver also retries a rejected login until the wait is over.
+        Err(format!(
+            "no answer within {} ms; check NEO4J_USER and NEO4J_PASSWORD if the server is up",
+            wait.as_millis()
+        ))
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,7 +177,7 @@ pub struct OdlagunaAuditRecord {
 
 pub struct PandoraClient {
     config: Neo4jConfig,
-    backend: PandoraBackend,
+    pub(crate) backend: PandoraBackend,
     heatmap: Arc<Mutex<HeatmapManager>>,
     l1_cache: Arc<Mutex<L1ContextCache>>,
     checkpoint_store: Arc<Mutex<Option<MimiCheckpoint>>>,
@@ -133,19 +195,11 @@ impl PandoraClient {
         let checkpoint_store = Arc::new(Mutex::new(None));
         let odlaguna_audit = Arc::new(Mutex::new(Vec::new()));
 
-        let backend = match Graph::new(&config.uri, &config.username, &config.password).await {
+        let wait = connect_timeout_with(|key| std::env::var(key).ok());
+        let backend = match connect(&config, wait).await {
             Ok(graph) => {
-                let ping = graph.run(Query::new("RETURN 1 AS ok".to_string())).await;
-                if ping.is_ok() {
-                    info!("Pandora connected to Neo4j at {}", config.uri);
-                    PandoraBackend::Neo4j(graph)
-                } else {
-                    warn!(
-                        "Pandora Neo4j ping failed at {}; using in-memory heatmap only",
-                        config.uri
-                    );
-                    PandoraBackend::Mock
-                }
+                info!("Pandora connected to Neo4j at {}", config.uri);
+                PandoraBackend::Neo4j(graph)
             },
             Err(err) => {
                 warn!(
@@ -1227,6 +1281,102 @@ mod tests {
     async fn test_create_pandora_client() {
         let client = PandoraClient::new().await;
         assert!(client.is_ok());
+    }
+
+    #[test]
+    fn test_the_wait_for_neo4j_comes_from_the_environment_when_it_is_a_duration() {
+        let cases = [
+            (None, CONNECT_TIMEOUT),
+            (Some("500"), Duration::from_millis(500)),
+            (Some(" 20000 "), Duration::from_secs(20)),
+            (Some("0"), CONNECT_TIMEOUT),
+            (Some("-1"), CONNECT_TIMEOUT),
+            (Some("soon"), CONNECT_TIMEOUT),
+            (Some(""), CONNECT_TIMEOUT),
+        ];
+
+        for (raw, expected) in cases {
+            let wait = connect_timeout_with(|key| {
+                assert_eq!(key, CONNECT_TIMEOUT_VAR);
+                raw.map(str::to_string)
+            });
+            assert_eq!(wait, expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_the_bolt_address_is_read_from_the_uri() {
+        let cases = [
+            ("bolt://localhost:7687", ("localhost", 7687)),
+            ("bolt://neo4j:17687", ("neo4j", 17687)),
+            ("neo4j+s://db.example.org", ("db.example.org", 7687)),
+            (
+                "bolt://user:secret@graph.internal:7000/db",
+                ("graph.internal", 7000),
+            ),
+            ("127.0.0.1:7688", ("127.0.0.1", 7688)),
+            ("localhost", ("localhost", 7687)),
+            ("bolt://[::1]:7687", ("::1", 7687)),
+            ("bolt://[::1]", ("::1", 7687)),
+        ];
+
+        for (uri, (host, port)) in cases {
+            assert_eq!(bolt_address(uri), (host.to_string(), port), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_server_that_is_not_there_is_given_up_on_at_once() {
+        let started = std::time::Instant::now();
+
+        let client = PandoraClient::with_config(Neo4jConfig {
+            uri: "bolt://127.0.0.1:1".to_string(),
+            ..Neo4jConfig::default()
+        })
+        .await
+        .expect("client");
+
+        assert!(!client.is_neo4j_connected());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_server_that_never_answers_is_given_up_on_after_the_wait() {
+        // Accepts the connection and then says nothing, like a server that hangs.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("bolt://{}", silent.local_addr().unwrap());
+        let held = tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((stream, _)) = silent.accept().await {
+                open.push(stream);
+            }
+        });
+        let config = Neo4jConfig {
+            uri,
+            ..Neo4jConfig::default()
+        };
+        let started = std::time::Instant::now();
+
+        // Bounded here as well: without the wait the driver never returns.
+        let outcome = timeout(
+            Duration::from_secs(5),
+            connect(&config, Duration::from_millis(300)),
+        )
+        .await
+        .expect("the wait for Neo4j is not applied");
+
+        held.abort();
+        let reason = outcome.err().expect("a silent server is not a connection");
+        assert!(reason.starts_with("no answer within 300 ms"), "{reason}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
