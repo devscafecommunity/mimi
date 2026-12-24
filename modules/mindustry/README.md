@@ -45,4 +45,6 @@ say so.
 `mimi play mindustry --task "..."` (see [MODULES.md](../../docs/MODULES.md)) lets the
 model choose and run one of these tools every turn on its own, instead of a person
 naming it each time. The desktop app does the same thing inside the conversation
-itself, deciding from what is said whether to use a tool at all.
+itself, deciding from what is said whether to use a tool at all — and has its own
+"Play Mindustry" button to run this loop between messages, playing together instead
+of a person asking for each action.

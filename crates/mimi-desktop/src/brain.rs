@@ -53,13 +53,25 @@ pub struct Status {
     pub memory: String,
     /// How many modules were found, and which.
     pub modules: String,
+    /// Whether [`PLAY_MODULE`] was found: the window only offers to play when it was.
+    pub can_play: bool,
 }
+
+/// The module the "play together" loop plays, and the goal it is given every turn.
+pub const PLAY_MODULE: &str = "mindustry";
+const PLAY_GOAL: &str = "Keep the core alive and grow the base: build useful blocks \
+    near the core, keep an eye on resources and incoming enemies, and talk in the \
+    game's chat sometimes. Decide the single most useful thing to do right now.";
 
 pub trait Brain: Send + Sync + 'static {
     fn status(&self) -> BoxFuture<'static, Status>;
 
     /// Answers `turn`, piece by piece.
     fn answer(&self, turn: Turn) -> BoxStream<'static, Event>;
+
+    /// One turn of playing [`PLAY_MODULE`] on its own, toward [`PLAY_GOAL`]. Never
+    /// fails outright: the line returned says what was done, or what went wrong.
+    fn play_turn(&self) -> BoxFuture<'static, String>;
 }
 
 /// The models and memories the `mimi` command uses, configured the same way.
@@ -107,6 +119,7 @@ impl Mimi {
             trouble: health(primary).await.err(),
             memory: self.memory(&adapters).await,
             modules: self.modules().await.summary(),
+            can_play: self.modules().await.module(PLAY_MODULE).is_some(),
         }
     }
 
@@ -172,6 +185,18 @@ impl Mimi {
             },
         }
     }
+
+    /// One turn of [`PLAY_MODULE`] toward [`PLAY_GOAL`].
+    async fn play(&self) -> String {
+        let adapters = match adapters() {
+            Ok(adapters) => adapters,
+            Err(trouble) => return format!("the model is not reachable: {trouble}"),
+        };
+        match self.modules().await.module(PLAY_MODULE) {
+            Some(module) => mimi_cli::ai::play_turn(module, PLAY_GOAL, &adapters).await,
+            None => format!("there is no `{PLAY_MODULE}` module installed"),
+        }
+    }
 }
 
 impl Status {
@@ -181,6 +206,7 @@ impl Status {
             trouble: Some(trouble),
             memory: "off".to_string(),
             modules: "not looked at: no model is configured".to_string(),
+            can_play: false,
         }
     }
 }
@@ -233,5 +259,10 @@ impl Brain for Mimi {
         };
         let silent = stream::once(work).filter_map(|()| async { None });
         stream::select(events, silent).boxed()
+    }
+
+    fn play_turn(&self) -> BoxFuture<'static, String> {
+        let mimi = self.clone();
+        async move { mimi.play().await }.boxed()
     }
 }

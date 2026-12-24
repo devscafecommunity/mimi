@@ -65,6 +65,12 @@ impl ModuleTools {
         }
     }
 
+    /// The module named `name`, if it was found. For a loop that keeps running one
+    /// module's tools on its own, outside the usual decide-per-message path.
+    pub fn module(&self, name: &str) -> Option<&Module> {
+        self.catalog.find(name).ok()
+    }
+
     /// What MiMi can be told it is able to do, so a question about its own abilities
     /// ("you can play mindustry?") is not answered as a plain text model that knows
     /// nothing of its tools. Given to every turn, whether or not a tool is used in it.
