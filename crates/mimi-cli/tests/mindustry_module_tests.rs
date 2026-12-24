@@ -33,7 +33,8 @@ fn pointed_at_host(host: &str, port: u16) -> PathBuf {
          [env]\n\
          MINDUSTRY_HOST = {host:?}\n\
          MINDUSTRY_PORT = '{port}'\n\
-         MINDUSTRY_CONNECT_TIMEOUT = '2'\n",
+         MINDUSTRY_CONNECT_TIMEOUT = '2'\n\
+         MINDUSTRY_READ_TIMEOUT = '1'\n",
         server.to_str().unwrap()
     );
     std::fs::write(dir.join("module.toml"), manifest).unwrap();
@@ -417,4 +418,36 @@ fn test_without_an_argument_port_the_manifest_s_default_is_used() {
     .assert()
     .success()
     .stdout("Sent to the game's chat: oi\n");
+}
+
+/// Binds a port that, on connect, streams bytes that are neither valid UTF-8 nor ever
+/// contain a newline: what talking to the game's own binary network protocol, instead
+/// of the gateway mod's line protocol, looks like from this end.
+fn binary_noise_port() -> u16 {
+    use std::io::Write;
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                // Not a state line: no newline, not UTF-8, and it never sends one.
+                let _ = stream.write_all(&[0xFE, 0x01, 0x02, 0x03, 0x04]);
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn test_a_socket_that_is_not_the_mod_s_protocol_is_refused_without_a_crash() {
+    modules(binary_noise_port(), &["call", "mindustry", "state"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "connected, but the mod did not answer in time",
+        ))
+        .stdout(predicate::str::contains("mimi-gateway port"))
+        .stdout(predicate::str::is_match("Traceback").unwrap().not());
 }

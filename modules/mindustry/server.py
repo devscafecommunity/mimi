@@ -45,8 +45,17 @@ def connect(arguments=None):
 def read_state(sock):
     """Reads one line of the mod's state, the first one it sends after connecting."""
     sock.settimeout(READ_TIMEOUT)
-    with sock.makefile("r", encoding="utf-8") as lines:
-        line = lines.readline()
+    try:
+        with sock.makefile("r", encoding="utf-8", errors="replace") as lines:
+            line = lines.readline()
+    except OSError as error:
+        # A socket that answers but not with the mod's own protocol (the game's own
+        # network port, say, instead of the gateway's) times out or resets here,
+        # not in connect(): refused the same way, not a crash.
+        raise GameUnreachable(
+            f"connected, but the mod did not answer in time ({error}); is this the "
+            "mimi-gateway port, not the game's own multiplayer port?"
+        ) from error
     if not line:
         raise GameUnreachable("the mod closed the connection before sending a state")
     try:
@@ -144,19 +153,25 @@ def read_command_reply(sock, cmd_name, timeout):
     """Reads lines until one answers `cmd_name`, skipping the state lines in between."""
     sock.settimeout(timeout)
     deadline = time.time() + timeout
-    with sock.makefile("r", encoding="utf-8") as lines:
-        while time.time() < deadline:
-            line = lines.readline()
-            if not line:
-                raise GameUnreachable(
-                    f"the mod closed the connection before answering {cmd_name}"
-                )
-            try:
-                reply = json.loads(line)
-            except ValueError:
-                continue
-            if reply.get("cmd") == cmd_name:
-                return reply
+    try:
+        with sock.makefile("r", encoding="utf-8", errors="replace") as lines:
+            while time.time() < deadline:
+                line = lines.readline()
+                if not line:
+                    raise GameUnreachable(
+                        f"the mod closed the connection before answering {cmd_name}"
+                    )
+                try:
+                    reply = json.loads(line)
+                except ValueError:
+                    continue
+                if reply.get("cmd") == cmd_name:
+                    return reply
+    except OSError as error:
+        raise GameUnreachable(
+            f"connected, but the mod did not answer {cmd_name} in time ({error}); is "
+            "this the mimi-gateway port, not the game's own multiplayer port?"
+        ) from error
     raise GameUnreachable(f"the mod did not answer {cmd_name} within {timeout}s")
 
 

@@ -34,7 +34,9 @@ line protocol on the other.
   resources at once (refused if there are not enough), and takes a moment to finish —
   not free or instant.
 
-All four fail, instead of crashing, when the mod is not reachable: `mimi modules tools
+All four fail, instead of crashing, when the mod is not reachable, or when whatever
+answers on that host/port is not speaking the mod's own protocol — a common mistake
+being the game's own multiplayer port instead of the gateway mod's: `mimi modules tools
 mindustry` and `mimi modules call mindustry state` work without the game running and
 say so.
 
