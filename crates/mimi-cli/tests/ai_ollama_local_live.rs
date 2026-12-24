@@ -70,3 +70,23 @@ async fn missing_local_model_explains_how_to_pull_it() {
         "error should tell the user what to run: {error}"
     );
 }
+
+#[tokio::test]
+#[ignore = "needs a local Ollama server with the default model pulled"]
+async fn local_model_streams_its_answer_in_pieces() {
+    let adapter = OllamaAdapter::new(local_config(OllamaMode::Local.profile().model));
+    let mut pieces: Vec<String> = Vec::new();
+    let mut on_text = |text: &str| pieces.push(text.to_string());
+
+    let response = adapter
+        .invoke_streaming(
+            request("Count from one to eight in words.", None),
+            &mut on_text,
+        )
+        .await
+        .expect("local model responds");
+
+    assert!(pieces.len() > 1, "expected several pieces, got {pieces:?}");
+    assert_eq!(pieces.concat(), response.content);
+    assert!(response.tokens_used > 0, "token usage should be reported");
+}

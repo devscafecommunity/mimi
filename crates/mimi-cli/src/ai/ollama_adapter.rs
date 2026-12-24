@@ -3,11 +3,12 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use super::ollama_client::{
-    OllamaClient, OllamaClientError, OllamaMode, OllamaRequest, OllamaRuntimeOptions,
+    OllamaClient, OllamaClientError, OllamaMode, OllamaRequest, OllamaResponse,
+    OllamaRuntimeOptions,
 };
 use super::{
     AdapterCapabilities, AdapterConfig, AdapterError, AdapterInitParams, AdapterResult, AiAdapter,
-    AiRequest, AiResponse,
+    AiRequest, AiResponse, TextSink,
 };
 
 pub struct OllamaAdapter {
@@ -47,6 +48,28 @@ impl OllamaAdapter {
 
         *client_lock = Some(client.clone());
         Ok(client)
+    }
+
+    /// The request as Ollama wants it; the configured model unless the caller names one.
+    fn ollama_request(&self, request: AiRequest) -> OllamaRequest {
+        OllamaRequest {
+            model: request.model.unwrap_or_else(|| self.config.model.clone()),
+            prompt: request.prompt,
+            temperature: request.temperature,
+            max_tokens: request.max_tokens,
+            system_context: request.system_context,
+        }
+    }
+}
+
+impl From<OllamaResponse> for AiResponse {
+    fn from(response: OllamaResponse) -> Self {
+        AiResponse {
+            content: response.text,
+            model: response.model,
+            tokens_used: response.tokens_used,
+            cached: false,
+        }
     }
 }
 
@@ -118,28 +141,20 @@ impl AiAdapter for OllamaAdapter {
 
     async fn invoke(&self, request: AiRequest) -> AdapterResult<AiResponse> {
         let client = self.get_or_create_client().await?;
+        let response = client.invoke(self.ollama_request(request)).await?;
+        Ok(response.into())
+    }
 
-        let model = request
-            .model
-            .clone()
-            .unwrap_or_else(|| self.config.model.clone());
-
-        let ollama_request = OllamaRequest {
-            prompt: request.prompt,
-            model: model.clone(),
-            temperature: request.temperature,
-            max_tokens: request.max_tokens,
-            system_context: request.system_context,
-        };
-
-        let response = client.invoke(ollama_request).await?;
-
-        Ok(AiResponse {
-            content: response.text,
-            model: response.model,
-            tokens_used: response.tokens_used,
-            cached: false,
-        })
+    async fn invoke_streaming(
+        &self,
+        request: AiRequest,
+        on_text: &mut TextSink<'_>,
+    ) -> AdapterResult<AiResponse> {
+        let client = self.get_or_create_client().await?;
+        let response = client
+            .invoke_streaming(self.ollama_request(request), on_text)
+            .await?;
+        Ok(response.into())
     }
 
     async fn capabilities(&self) -> AdapterResult<AdapterCapabilities> {
@@ -150,7 +165,7 @@ impl AiAdapter for OllamaAdapter {
                 "mistral".to_string(),
                 "neural-chat".to_string(),
             ],
-            supports_streaming: false,
+            supports_streaming: true,
             supports_caching: false,
             max_context_tokens: 4096,
         })
@@ -226,7 +241,7 @@ mod tests {
 
         assert!(caps.supported_models.contains(&"llama2".to_string()));
         assert!(caps.supported_models.contains(&"codellama".to_string()));
-        assert!(!caps.supports_streaming);
+        assert!(caps.supports_streaming);
         assert!(!caps.supports_caching);
         assert_eq!(caps.max_context_tokens, 4096);
     }

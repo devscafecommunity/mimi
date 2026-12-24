@@ -22,24 +22,40 @@ impl MockOllama {
             "prompt_eval_count": 3,
             "eval_count": 4,
         });
-        Self::serve("200 OK", chat.to_string())
+        // The same answer the way a streaming request gets it: one word per line.
+        let mut stream: String = reply
+            .split_inclusive(' ')
+            .map(|word| {
+                serde_json::json!({ "message": { "role": "assistant", "content": word }, "done": false })
+                    .to_string()
+                    + "\n"
+            })
+            .collect();
+        stream.push_str(
+            &serde_json::json!({ "done": true, "prompt_eval_count": 3, "eval_count": 4 })
+                .to_string(),
+        );
+        stream.push('\n');
+
+        Self::serve("200 OK", chat.to_string(), stream)
     }
 
     /// Answers every `/api/chat` call with an HTTP error carrying `message`.
     fn failing(status: &'static str, message: &str) -> Self {
-        Self::serve(status, serde_json::json!({ "error": message }).to_string())
+        let error = serde_json::json!({ "error": message }).to_string();
+        Self::serve(status, error.clone(), error)
     }
 
-    fn serve(chat_status: &'static str, chat: String) -> Self {
+    fn serve(chat_status: &'static str, chat: String, stream: String) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind a free local port");
         let url = format!("http://{}", listener.local_addr().expect("local address"));
         let requests = Arc::new(Mutex::new(Vec::new()));
 
         let seen = Arc::clone(&requests);
         thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
+            for connection in listener.incoming().flatten() {
                 // A client that hangs up early shows up as a failed assertion in the test.
-                let _ = answer(stream, chat_status, &chat, &seen);
+                let _ = answer(connection, chat_status, &chat, &stream, &seen);
             }
         });
 
@@ -60,12 +76,13 @@ fn closed_port_url() -> String {
 
 /// Reads one HTTP request, records it and replies with JSON.
 fn answer(
-    mut stream: TcpStream,
+    mut connection: TcpStream,
     chat_status: &str,
     chat: &str,
+    stream: &str,
     seen: &Mutex<Vec<String>>,
 ) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut reader = BufReader::new(connection.try_clone()?);
 
     let head: Vec<String> = reader
         .by_ref()
@@ -83,18 +100,18 @@ fn answer(
 
     let mut body = vec![0; content_length];
     reader.read_exact(&mut body)?;
-    seen.lock().unwrap().push(format!(
-        "{request_line}\n{}",
-        String::from_utf8_lossy(&body)
-    ));
+    let body = String::from_utf8_lossy(&body);
+    seen.lock().unwrap().push(format!("{request_line}\n{body}"));
 
-    let (status, payload) = if request_line.contains("/api/chat") {
-        (chat_status, chat)
-    } else {
-        ("200 OK", r#"{"models":[]}"#)
+    let is_chat = request_line.contains("/api/chat");
+    let wants_stream = body.contains(r#""stream":true"#);
+    let (status, payload) = match (is_chat, wants_stream) {
+        (true, true) => (chat_status, stream),
+        (true, false) => (chat_status, chat),
+        (false, _) => ("200 OK", r#"{"models":[]}"#),
     };
     write!(
-        stream,
+        connection,
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n{payload}",
         payload.len()
@@ -177,6 +194,57 @@ fn test_query_command() {
         "prompt and model should reach the backend: {}",
         chats[0]
     );
+    assert!(
+        chats[0].contains(r#""stream":false"#),
+        "output that is not a terminal gets the whole answer at once: {}",
+        chats[0]
+    );
+}
+
+#[test]
+fn test_query_stream_prints_the_streamed_answer_once() {
+    let ollama = MockOllama::start("pong from the mock model");
+
+    query_only(&ollama.url)
+        .arg("--stream")
+        .assert()
+        .success()
+        .stdout("pong from the mock model\n");
+
+    let chats = ollama.requests();
+    assert!(
+        chats
+            .iter()
+            .any(|request| request.contains(r#""stream":true"#)),
+        "the backend should be asked to stream: {chats:?}"
+    );
+}
+
+#[test]
+fn test_query_stream_is_ignored_for_structured_output() {
+    let ollama = MockOllama::start("pong from the mock model");
+
+    let output = query_only(&ollama.url)
+        .args(["--stream", "--output", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let document: serde_json::Value =
+        serde_json::from_slice(&output).expect("stdout should be one JSON document");
+    assert_eq!(document["content"], "pong from the mock model");
+}
+
+#[test]
+fn test_query_stream_and_no_stream_cannot_be_combined() {
+    Command::cargo_bin("mimi")
+        .unwrap()
+        .args(["query", "test query", "--stream", "--no-stream"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
 }
 
 /// `query` against one Ollama endpoint and nothing else to fall back on.

@@ -40,6 +40,9 @@ pub struct AdapterCapabilities {
     pub supported_models: Vec<String>,
 }
 
+/// Receives an answer piece by piece while it is being generated.
+pub type TextSink<'a> = dyn FnMut(&str) + Send + 'a;
+
 /// Core AI adapter trait
 #[async_trait::async_trait]
 pub trait AiAdapter: Send + Sync {
@@ -51,6 +54,18 @@ pub trait AiAdapter: Send + Sync {
 
     /// Invoke AI model with a request
     async fn invoke(&self, request: AiRequest) -> AdapterResult<AiResponse>;
+
+    /// Like [`invoke`](Self::invoke), but hands the answer to `on_text` in pieces while it
+    /// is being generated. A backend that cannot stream delivers it as one piece.
+    async fn invoke_streaming(
+        &self,
+        request: AiRequest,
+        on_text: &mut TextSink<'_>,
+    ) -> AdapterResult<AiResponse> {
+        let response = self.invoke(request).await?;
+        on_text(&response.content);
+        Ok(response)
+    }
 
     /// Health check - verify adapter is functioning
     async fn health_check(&self) -> AdapterResult<()>;
@@ -64,3 +79,68 @@ pub trait AiAdapter: Send + Sync {
 
 /// Shared adapter instance
 pub type SharedAdapter = Arc<Mutex<dyn AiAdapter>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::AdapterError;
+
+    /// Implements only what the trait requires.
+    struct WholeAnswers;
+
+    #[async_trait::async_trait]
+    impl AiAdapter for WholeAnswers {
+        async fn initialize(&self, _params: AdapterInitParams) -> AdapterResult<()> {
+            Ok(())
+        }
+
+        async fn capabilities(&self) -> AdapterResult<AdapterCapabilities> {
+            Err(AdapterError::Unknown("not needed".to_string()))
+        }
+
+        async fn invoke(&self, request: AiRequest) -> AdapterResult<AiResponse> {
+            Ok(AiResponse {
+                content: format!("answer to {}", request.prompt),
+                model: "whole".to_string(),
+                tokens_used: 3,
+                cached: false,
+            })
+        }
+
+        async fn health_check(&self) -> AdapterResult<()> {
+            Ok(())
+        }
+
+        async fn cleanup(&self) -> AdapterResult<()> {
+            Ok(())
+        }
+
+        fn adapter_name(&self) -> String {
+            "whole".to_string()
+        }
+    }
+
+    fn request() -> AiRequest {
+        AiRequest {
+            prompt: "ping".to_string(),
+            model: None,
+            temperature: None,
+            max_tokens: None,
+            system_context: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_adapter_that_cannot_stream_delivers_the_answer_as_one_piece() {
+        let mut pieces = Vec::new();
+        let mut on_text = |text: &str| pieces.push(text.to_string());
+
+        let response = WholeAnswers
+            .invoke_streaming(request(), &mut on_text)
+            .await
+            .unwrap();
+
+        assert_eq!(pieces, ["answer to ping"]);
+        assert_eq!(response.content, "answer to ping");
+    }
+}

@@ -1,7 +1,8 @@
 use crate::ai::{
     adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_chain,
-    resolve_adapter_config, AdapterError,
+    resolve_adapter_config, stream_ai_with_fallback, AdapterError,
 };
+use std::io::{IsTerminal, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,58 @@ use uuid::Uuid;
 pub struct CommandHandler {
     global_opts: GlobalOpts,
     formatter: Formatter,
+}
+
+/// What `--stream` / `--no-stream` ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamChoice {
+    /// Neither flag: stream when a person is watching.
+    Auto,
+    Always,
+    Never,
+}
+
+impl StreamChoice {
+    fn from_flags(stream: bool, no_stream: bool) -> Self {
+        match (stream, no_stream) {
+            (true, _) => Self::Always,
+            (_, true) => Self::Never,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Whether the answer is printed while it is generated. JSON and YAML are single
+    /// documents, so they always wait for the complete answer.
+    fn streams(self, output: OutputFormat, stdout_is_terminal: bool) -> bool {
+        let wanted = match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Auto => stdout_is_terminal,
+        };
+        wanted && matches!(output, OutputFormat::Text)
+    }
+}
+
+/// An answer written to stdout piece by piece.
+#[derive(Default)]
+struct LiveAnswer {
+    started: bool,
+}
+
+impl LiveAnswer {
+    fn write(&mut self, text: &str) {
+        self.started = true;
+        print!("{text}");
+        // Nothing useful can be done about a closed stdout in the middle of an answer.
+        let _ = std::io::stdout().flush();
+    }
+
+    /// Ends the line the pieces were written on.
+    fn finish(&self) {
+        if self.started {
+            println!();
+        }
+    }
 }
 
 impl CommandHandler {
@@ -53,9 +106,12 @@ impl CommandHandler {
                 filter,
                 include_context,
                 limit,
+                stream,
+                no_stream,
                 ..
             }) => {
-                self.handle_query(&query, filter, include_context, limit)
+                let streaming = StreamChoice::from_flags(stream, no_stream);
+                self.handle_query(&query, filter, include_context, limit, streaming)
                     .await
             },
 
@@ -233,6 +289,7 @@ impl CommandHandler {
         _filter: Option<String>,
         include_context: bool,
         limit: u32,
+        streaming: StreamChoice,
     ) -> CliResult<i32> {
         info!("Querying: {} (include_context={})", query, include_context);
 
@@ -260,9 +317,27 @@ impl CommandHandler {
 
         let system_context = context_bundle.as_ref().map(|b| b.prompt_block.clone());
 
-        let response = invoke_ai_with_fallback(&breakers.ai, &adapters, query, system_context)
-            .await
-            .map_err(adapter_to_cli)?;
+        let mut live = streaming
+            .streams(self.global_opts.output, std::io::stdout().is_terminal())
+            .then(LiveAnswer::default);
+        let outcome = match live.as_mut() {
+            Some(live) => {
+                let mut on_text = |text: &str| live.write(text);
+                stream_ai_with_fallback(
+                    &breakers.ai,
+                    &adapters,
+                    query,
+                    system_context,
+                    &mut on_text,
+                )
+                .await
+            },
+            None => invoke_ai_with_fallback(&breakers.ai, &adapters, query, system_context).await,
+        };
+        if let Some(live) = &live {
+            live.finish();
+        }
+        let response = outcome.map_err(adapter_to_cli)?;
 
         if let Some(pandora) = pandora {
             let _ = flush_with_retry(&pandora, 2).await;
@@ -270,7 +345,10 @@ impl CommandHandler {
 
         circuit_breakers().check_alerts();
 
-        self.print_adapter_response(&response, context_bundle.as_ref())?;
+        // A streamed answer is already on the screen.
+        if live.is_none() {
+            self.print_adapter_response(&response, context_bundle.as_ref())?;
+        }
         Ok(EXIT_SUCCESS)
     }
 
@@ -713,5 +791,40 @@ impl CommandHandler {
         }
 
         Ok(EXIT_SUCCESS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_flags_decide_the_stream_choice() {
+        assert_eq!(StreamChoice::from_flags(false, false), StreamChoice::Auto);
+        assert_eq!(StreamChoice::from_flags(true, false), StreamChoice::Always);
+        assert_eq!(StreamChoice::from_flags(false, true), StreamChoice::Never);
+    }
+
+    #[test]
+    fn test_only_text_output_streams_and_by_default_only_to_a_terminal() {
+        let terminal = true;
+        let pipe = false;
+        let cases = [
+            (StreamChoice::Auto, OutputFormat::Text, terminal, true),
+            (StreamChoice::Auto, OutputFormat::Text, pipe, false),
+            (StreamChoice::Always, OutputFormat::Text, pipe, true),
+            (StreamChoice::Never, OutputFormat::Text, terminal, false),
+            (StreamChoice::Always, OutputFormat::Json, terminal, false),
+            (StreamChoice::Always, OutputFormat::Yaml, terminal, false),
+            (StreamChoice::Auto, OutputFormat::Json, terminal, false),
+        ];
+
+        for (choice, output, stdout_is_terminal, expected) in cases {
+            assert_eq!(
+                choice.streams(output, stdout_is_terminal),
+                expected,
+                "{choice:?}, {output:?}, terminal: {stdout_is_terminal}"
+            );
+        }
     }
 }

@@ -20,12 +20,13 @@ pub mod runtime;
 
 pub use adapter::{
     AdapterCapabilities, AdapterInitParams, AiAdapter, AiRequest, AiResponse, SharedAdapter,
+    TextSink,
 };
 pub use config::{AdapterConfig, AdapterFallbacks};
 pub use error::{AdapterError, AdapterResult};
 pub use factory::AdapterFactory;
 pub use gemini_adapter::GeminiAdapter;
-pub use guarded_invoke::invoke_ai_with_fallback;
+pub use guarded_invoke::{invoke_ai_with_fallback, stream_ai_with_fallback};
 pub use health::AdapterHealth;
 pub use health_checker::HealthChecker;
 pub use ollama_adapter::OllamaAdapter;

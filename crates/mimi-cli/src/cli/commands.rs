@@ -162,6 +162,14 @@ pub enum Commands {
         /// Results until date (ISO 8601)
         #[arg(long)]
         to: Option<String>,
+
+        /// Print the answer while it is generated (default on a terminal; text output only)
+        #[arg(long, conflicts_with = "no_stream")]
+        stream: bool,
+
+        /// Print the answer only once it is complete
+        #[arg(long)]
+        no_stream: bool,
     },
 
     /// Manage configuration

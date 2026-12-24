@@ -4,7 +4,7 @@ use mimi_core::{CircuitBreaker, CircuitBreakerSnapshot};
 use tracing::warn;
 
 use super::{
-    adapter::{AiRequest, SharedAdapter},
+    adapter::{AiRequest, SharedAdapter, TextSink},
     config::AdapterConfig,
     error::{AdapterError, AdapterResult},
     AdapterFactory, AiResponse,
@@ -33,14 +33,38 @@ pub async fn invoke_ai_with_fallback(
     system_context: Option<String>,
 ) -> AdapterResult<AiResponse> {
     let candidates = candidates(chain).await?;
-    let request = AiRequest {
+    first_answer(breaker, &candidates, &request(prompt, system_context), None).await
+}
+
+/// [`invoke_ai_with_fallback`] that hands the answer to `on_text` while it is generated.
+///
+/// Once an adapter has delivered part of an answer its failure is final: another
+/// adapter would start a second answer after the first one.
+pub async fn stream_ai_with_fallback(
+    breaker: &CircuitBreaker,
+    chain: &[AdapterConfig],
+    prompt: &str,
+    system_context: Option<String>,
+    on_text: &mut TextSink<'_>,
+) -> AdapterResult<AiResponse> {
+    let candidates = candidates(chain).await?;
+    first_answer(
+        breaker,
+        &candidates,
+        &request(prompt, system_context),
+        Some(on_text),
+    )
+    .await
+}
+
+fn request(prompt: &str, system_context: Option<String>) -> AiRequest {
+    AiRequest {
         prompt: prompt.to_string(),
         model: None,
         temperature: None,
         max_tokens: None,
         system_context,
-    };
-    first_answer(breaker, &candidates, &request).await
+    }
 }
 
 async fn candidates(chain: &[AdapterConfig]) -> AdapterResult<Vec<Candidate>> {
@@ -58,6 +82,7 @@ async fn first_answer(
     breaker: &CircuitBreaker,
     candidates: &[Candidate],
     request: &AiRequest,
+    mut on_text: Option<&mut TextSink<'_>>,
 ) -> AdapterResult<AiResponse> {
     let mut failures = Vec::new();
 
@@ -74,13 +99,15 @@ async fn first_answer(
             continue;
         }
 
-        let outcome = candidate.adapter.lock().await.invoke(request.clone()).await;
+        let mut delivered = false;
+        let outcome = ask(candidate, request, on_text.as_deref_mut(), &mut delivered).await;
         if guarded {
             record(breaker, &outcome);
         }
 
         match outcome {
             Ok(response) => return Ok(response),
+            Err(error) if delivered => return Err(error),
             Err(error) => {
                 warn!(target: "circuit.ai", adapter = %candidate.label, %error, "adapter failed");
                 failures.push(Failure {
@@ -92,6 +119,27 @@ async fn first_answer(
     }
 
     Err(summarise(failures))
+}
+
+/// One adapter's attempt. `delivered` tells whether any text reached `on_text`.
+async fn ask(
+    candidate: &Candidate,
+    request: &AiRequest,
+    on_text: Option<&mut TextSink<'_>>,
+    delivered: &mut bool,
+) -> AdapterResult<AiResponse> {
+    let adapter = candidate.adapter.lock().await;
+    let Some(on_text) = on_text else {
+        return adapter.invoke(request.clone()).await;
+    };
+
+    let mut forward = |text: &str| {
+        *delivered = true;
+        on_text(text);
+    };
+    adapter
+        .invoke_streaming(request.clone(), &mut forward)
+        .await
 }
 
 fn record(breaker: &CircuitBreaker, outcome: &AdapterResult<AiResponse>) {
@@ -127,9 +175,13 @@ mod tests {
     use std::time::Duration;
     use tokio::sync::Mutex;
 
-    /// Answers every call the same way and counts the calls.
+    type Reply = Result<&'static str, fn() -> AdapterError>;
+
+    /// Answers every call the same way and counts the calls. When streaming it first
+    /// delivers `pieces`, whatever the final outcome.
     struct Scripted {
-        reply: Result<&'static str, fn() -> AdapterError>,
+        pieces: &'static [&'static str],
+        reply: Reply,
         calls: Arc<AtomicUsize>,
     }
 
@@ -156,6 +208,17 @@ mod tests {
             }
         }
 
+        async fn invoke_streaming(
+            &self,
+            request: AiRequest,
+            on_text: &mut TextSink<'_>,
+        ) -> AdapterResult<AiResponse> {
+            for piece in self.pieces {
+                on_text(piece);
+            }
+            self.invoke(request).await
+        }
+
         async fn health_check(&self) -> AdapterResult<()> {
             Ok(())
         }
@@ -169,12 +232,18 @@ mod tests {
         }
     }
 
-    fn candidate(
+    fn candidate(label: &str, reply: Reply) -> (Candidate, Arc<AtomicUsize>) {
+        streaming_candidate(label, &[], reply)
+    }
+
+    fn streaming_candidate(
         label: &str,
-        reply: Result<&'static str, fn() -> AdapterError>,
+        pieces: &'static [&'static str],
+        reply: Reply,
     ) -> (Candidate, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let adapter: SharedAdapter = Arc::new(Mutex::new(Scripted {
+            pieces,
             reply,
             calls: Arc::clone(&calls),
         }));
@@ -214,7 +283,7 @@ mod tests {
         let (primary, _) = candidate("primary", Ok("from primary"));
         let (alternate, alternate_calls) = candidate("alternate", Ok("from alternate"));
 
-        let response = first_answer(&breaker(), &[primary, alternate], &request())
+        let response = first_answer(&breaker(), &[primary, alternate], &request(), None)
             .await
             .unwrap();
 
@@ -227,7 +296,7 @@ mod tests {
         let (primary, primary_calls) = candidate("primary", Err(down));
         let (alternate, _) = candidate("alternate", Ok("from alternate"));
 
-        let response = first_answer(&breaker(), &[primary, alternate], &request())
+        let response = first_answer(&breaker(), &[primary, alternate], &request(), None)
             .await
             .unwrap();
 
@@ -240,7 +309,7 @@ mod tests {
         let (primary, _) = candidate("ollama (http://localhost:11434)", Err(down));
         let (alternate, _) = candidate("gemini", Err(slow));
 
-        let error = first_answer(&breaker(), &[primary, alternate], &request())
+        let error = first_answer(&breaker(), &[primary, alternate], &request(), None)
             .await
             .unwrap_err();
 
@@ -257,7 +326,7 @@ mod tests {
     async fn a_lone_adapter_keeps_its_own_error() {
         let (primary, _) = candidate("primary", Err(slow));
 
-        let error = first_answer(&breaker(), &[primary], &request())
+        let error = first_answer(&breaker(), &[primary], &request(), None)
             .await
             .unwrap_err();
 
@@ -273,7 +342,7 @@ mod tests {
         let (primary, primary_calls) = candidate("primary", Ok("from primary"));
         let (alternate, _) = candidate("alternate", Ok("from alternate"));
 
-        let response = first_answer(&open, &[primary, alternate], &request())
+        let response = first_answer(&open, &[primary, alternate], &request(), None)
             .await
             .unwrap();
 
@@ -287,16 +356,71 @@ mod tests {
         let (primary, _) = candidate("primary", Ok("from primary"));
         let (alternate, _) = candidate("alternate", Err(down));
 
-        first_answer(&breaker, &[primary, alternate], &request())
+        first_answer(&breaker, &[primary, alternate], &request(), None)
             .await
             .unwrap();
         assert!(breaker.allow_request());
 
         let (primary, _) = candidate("primary", Err(down));
         let (alternate, _) = candidate("alternate", Ok("from alternate"));
-        first_answer(&breaker, &[primary, alternate], &request())
+        first_answer(&breaker, &[primary, alternate], &request(), None)
             .await
             .unwrap();
         assert!(!breaker.allow_request());
+    }
+
+    #[tokio::test]
+    async fn a_streamed_answer_reaches_the_caller_piece_by_piece() {
+        let (primary, _) =
+            streaming_candidate("primary", &["Olá", ", ", "mundo"], Ok("Olá, mundo"));
+        let mut pieces = Vec::new();
+        let mut on_text = |text: &str| pieces.push(text.to_string());
+
+        let response = first_answer(&breaker(), &[primary], &request(), Some(&mut on_text))
+            .await
+            .unwrap();
+
+        assert_eq!(pieces, ["Olá", ", ", "mundo"]);
+        assert_eq!(response.content, "Olá, mundo");
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_fails_before_any_text_falls_back() {
+        let (primary, _) = streaming_candidate("primary", &[], Err(down));
+        let (alternate, _) = streaming_candidate("alternate", &["from ", "alternate"], Ok("x"));
+        let mut seen = String::new();
+        let mut on_text = |text: &str| seen.push_str(text);
+
+        first_answer(
+            &breaker(),
+            &[primary, alternate],
+            &request(),
+            Some(&mut on_text),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(seen, "from alternate");
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_fails_after_part_of_an_answer_does_not_start_a_second_one() {
+        let (primary, _) = streaming_candidate("primary", &["half an ans"], Err(down));
+        let (alternate, alternate_calls) = streaming_candidate("alternate", &["second"], Ok("x"));
+        let mut seen = String::new();
+        let mut on_text = |text: &str| seen.push_str(text);
+
+        let error = first_answer(
+            &breaker(),
+            &[primary, alternate],
+            &request(),
+            Some(&mut on_text),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, AdapterError::NetworkError(_)));
+        assert_eq!(seen, "half an ans");
+        assert_eq!(alternate_calls.load(Ordering::SeqCst), 0);
     }
 }

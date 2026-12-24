@@ -1,4 +1,4 @@
-use reqwest::{Client, ClientBuilder, Response};
+use reqwest::{Client, ClientBuilder, RequestBuilder, Response};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 use thiserror::Error;
@@ -271,37 +271,72 @@ impl OllamaClient {
         &self,
         request: OllamaRequest,
     ) -> Result<OllamaResponse, OllamaClientError> {
-        let url = format!("{}/api/chat", self.endpoint);
         let body = chat_body(&request, &self.options);
 
-        let mut req_builder = self
-            .client
-            .post(&url)
-            .header("Content-Type", "application/json");
-
-        // Add authentication for cloud mode
-        if self.mode == OllamaMode::Cloud {
-            if let Some(api_key) = &self.api_key {
-                req_builder = req_builder.header("Authorization", format!("Bearer {}", api_key));
-            }
-        }
-
-        let response = req_builder
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| self.transport_error(e))?;
-
-        if response.status().as_u16() != 200 {
-            return Err(self.error_for(response, &request.model).await);
-        }
-
-        let json: Value = response
+        let json: Value = self
+            .post_chat(&body, &request.model)
+            .await?
             .json()
             .await
             .map_err(|e| OllamaClientError::ParseError(e.to_string()))?;
 
         self.parse_response(&json, &request.model)
+    }
+
+    /// Like [`invoke`](Self::invoke), but hands the answer to `on_text` in pieces while
+    /// the model generates it. Returns the complete answer at the end.
+    pub async fn invoke_streaming(
+        &self,
+        request: OllamaRequest,
+        on_text: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<OllamaResponse, OllamaClientError> {
+        let mut body = chat_body(&request, &self.options);
+        body["stream"] = json!(true);
+
+        let mut response = self.post_chat(&body, &request.model).await?;
+        let mut answer = ChatStream::default();
+        let mut deliver = |text: String| {
+            if !text.is_empty() {
+                on_text(&text);
+            }
+        };
+
+        while let Some(bytes) = response
+            .chunk()
+            .await
+            .map_err(|e| self.transport_error(e))?
+        {
+            deliver(answer.push(&bytes)?);
+        }
+        // A last line without a line break is still a line.
+        deliver(answer.push(b"\n")?);
+
+        answer.finish(&request.model)
+    }
+
+    /// POST to `/api/chat`; anything but a 200 becomes an error.
+    async fn post_chat(&self, body: &Value, model: &str) -> Result<Response, OllamaClientError> {
+        let response = self
+            .authorised(self.client.post(format!("{}/api/chat", self.endpoint)))
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| self.transport_error(e))?;
+
+        if response.status().as_u16() != 200 {
+            return Err(self.error_for(response, model).await);
+        }
+        Ok(response)
+    }
+
+    /// Adds the API key when the client talks to Ollama Cloud.
+    fn authorised(&self, request: RequestBuilder) -> RequestBuilder {
+        match (&self.api_key, self.mode) {
+            (Some(api_key), OllamaMode::Cloud) => {
+                request.header("Authorization", format!("Bearer {}", api_key))
+            },
+            _ => request,
+        }
     }
 
     /// Map a request that never got an HTTP answer to a client error.
@@ -368,33 +403,17 @@ impl OllamaClient {
             .ok_or_else(|| OllamaClientError::ParseError("No content in response".to_string()))?
             .to_string();
 
-        // Prompt + completion tokens; both are absent when the server omits usage.
-        let tokens: u64 = ["prompt_eval_count", "eval_count"]
-            .iter()
-            .filter_map(|key| json.get(*key).and_then(Value::as_u64))
-            .sum();
-
         Ok(OllamaResponse {
             text,
             model: model.to_string(),
-            tokens_used: u32::try_from(tokens).unwrap_or(u32::MAX),
+            tokens_used: usage_tokens(json),
         })
     }
 
     /// Check API connectivity
     pub async fn health_check(&self) -> Result<(), OllamaClientError> {
-        let url = format!("{}/api/tags", self.endpoint);
-
-        let mut req_builder = self.client.get(&url);
-
-        // Add authentication for cloud mode
-        if self.mode == OllamaMode::Cloud {
-            if let Some(api_key) = &self.api_key {
-                req_builder = req_builder.header("Authorization", format!("Bearer {}", api_key));
-            }
-        }
-
-        let response = req_builder
+        let response = self
+            .authorised(self.client.get(format!("{}/api/tags", self.endpoint)))
             .send()
             .await
             .map_err(|e| self.transport_error(e))?;
@@ -410,6 +429,78 @@ impl OllamaClient {
             ))),
         }
     }
+}
+
+/// Reassembles a streamed `/api/chat` answer. The server sends one JSON object per line
+/// and the transport may cut the bytes anywhere, even inside a character.
+#[derive(Default)]
+struct ChatStream {
+    pending: Vec<u8>,
+    text: String,
+    tokens_used: u32,
+    done: bool,
+}
+
+impl ChatStream {
+    /// Takes the next bytes off the wire and returns the text they completed.
+    fn push(&mut self, bytes: &[u8]) -> Result<String, OllamaClientError> {
+        self.pending.extend_from_slice(bytes);
+
+        let mut fresh = String::new();
+        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=end).collect();
+            fresh.push_str(&self.read_line(&line)?);
+        }
+
+        self.text.push_str(&fresh);
+        Ok(fresh)
+    }
+
+    fn read_line(&mut self, line: &[u8]) -> Result<String, OllamaClientError> {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(String::new());
+        }
+
+        let record: Value = serde_json::from_slice(line)
+            .map_err(|e| OllamaClientError::ParseError(e.to_string()))?;
+        if let Some(message) = record.get("error").and_then(Value::as_str) {
+            return Err(OllamaClientError::ApiError(message.to_string()));
+        }
+        if record.get("done").and_then(Value::as_bool) == Some(true) {
+            self.done = true;
+            self.tokens_used = usage_tokens(&record);
+        }
+
+        Ok(record
+            .pointer("/message/content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// The whole answer, provided the server sent its closing record.
+    fn finish(self, model: &str) -> Result<OllamaResponse, OllamaClientError> {
+        if !self.done {
+            return Err(OllamaClientError::ParseError(
+                "the stream ended before the answer was complete".to_string(),
+            ));
+        }
+
+        Ok(OllamaResponse {
+            text: self.text,
+            model: model.to_string(),
+            tokens_used: self.tokens_used,
+        })
+    }
+}
+
+/// Prompt plus completion tokens; zero when the server leaves usage out.
+fn usage_tokens(json: &Value) -> u32 {
+    let tokens: u64 = ["prompt_eval_count", "eval_count"]
+        .iter()
+        .filter_map(|key| json.get(*key).and_then(Value::as_u64))
+        .sum();
+    u32::try_from(tokens).unwrap_or(u32::MAX)
 }
 
 /// The innermost error: reqwest's own message stops at "error sending request".
@@ -745,5 +836,105 @@ mod tests {
         assert!(!OllamaMode::Cloud
             .unreachable_hint()
             .contains("ollama serve"));
+    }
+
+    fn piece(content: &str) -> String {
+        json!({ "message": { "role": "assistant", "content": content }, "done": false }).to_string()
+            + "\n"
+    }
+
+    fn closing_record() -> String {
+        json!({
+            "message": { "role": "assistant", "content": "" },
+            "done": true,
+            "prompt_eval_count": 12,
+            "eval_count": 30,
+        })
+        .to_string()
+            + "\n"
+    }
+
+    #[test]
+    fn test_stream_returns_text_as_lines_complete() {
+        let mut stream = ChatStream::default();
+
+        assert_eq!(stream.push(piece("Olá").as_bytes()).unwrap(), "Olá");
+        assert_eq!(
+            stream
+                .push((piece(", ") + &piece("mundo")).as_bytes())
+                .unwrap(),
+            ", mundo"
+        );
+        assert_eq!(stream.push(closing_record().as_bytes()).unwrap(), "");
+
+        let answer = stream.finish("m").unwrap();
+        assert_eq!(answer.text, "Olá, mundo");
+        assert_eq!(answer.tokens_used, 42);
+        assert_eq!(answer.model, "m");
+    }
+
+    #[test]
+    fn test_stream_survives_cuts_anywhere_even_inside_a_character() {
+        let wire = piece("ação") + &piece(" 🚀") + &closing_record();
+        let bytes = wire.as_bytes();
+
+        for cut_every in 1..=7 {
+            let mut stream = ChatStream::default();
+            let mut seen = String::new();
+            for chunk in bytes.chunks(cut_every) {
+                seen.push_str(&stream.push(chunk).unwrap());
+            }
+
+            assert_eq!(seen, "ação 🚀", "chunks of {cut_every} bytes");
+            assert_eq!(stream.finish("m").unwrap().text, "ação 🚀");
+        }
+    }
+
+    #[test]
+    fn test_stream_reads_a_last_line_without_a_line_break() {
+        let mut stream = ChatStream::default();
+        let unterminated = closing_record();
+        stream.push(piece("fim").as_bytes()).unwrap();
+        stream.push(unterminated.trim_end().as_bytes()).unwrap();
+
+        assert_eq!(stream.push(b"\n").unwrap(), "");
+        assert_eq!(stream.finish("m").unwrap().text, "fim");
+    }
+
+    #[test]
+    fn test_stream_cut_short_is_an_error_not_a_short_answer() {
+        let mut stream = ChatStream::default();
+        stream.push(piece("meia resposta").as_bytes()).unwrap();
+
+        assert!(matches!(
+            stream.finish("m"),
+            Err(OllamaClientError::ParseError(_))
+        ));
+    }
+
+    #[test]
+    fn test_stream_reports_an_error_sent_in_the_middle() {
+        let mut stream = ChatStream::default();
+        stream.push(piece("início").as_bytes()).unwrap();
+
+        let error = stream
+            .push(b"{\"error\":\"model runner has unexpectedly stopped\"}\n")
+            .unwrap_err();
+
+        assert!(
+            matches!(error, OllamaClientError::ApiError(message) if message.contains("unexpectedly stopped"))
+        );
+    }
+
+    #[test]
+    fn test_stream_ignores_thinking_and_keeps_the_answer() {
+        let mut stream = ChatStream::default();
+        let thinking =
+            json!({ "message": { "role": "assistant", "content": "", "thinking": "hmm" }, "done": false })
+                .to_string()
+                + "\n";
+
+        assert_eq!(stream.push(thinking.as_bytes()).unwrap(), "");
+        assert_eq!(stream.push(piece("42").as_bytes()).unwrap(), "42");
     }
 }
