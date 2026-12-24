@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn test_the_startup_script_skips_blank_lines_and_comments() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::repl::scratch::Scratch::new();
         let path = home.path().join("startup.mimi");
         std::fs::write(&path, "# setup\n\n  .status  \nOlá\n").unwrap();
         let config = ReplConfig {

@@ -52,6 +52,42 @@ impl Default for ReplConfig {
     }
 }
 
+/// A directory for a unit test that writes files.
+///
+/// Such tests run one at a time. Saving the history narrows the umask of the whole
+/// process for a moment (rustyline does it to keep the file private), and a directory
+/// that another thread creates in that moment cannot be entered.
+#[cfg(test)]
+pub(crate) mod scratch {
+    use std::path::Path;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use tempfile::TempDir;
+
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// Removed, and the next test let in, when it goes out of scope.
+    pub(crate) struct Scratch {
+        dir: TempDir,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Scratch {
+        pub(crate) fn new() -> Self {
+            // A test that failed while it held the lock does not stop the others.
+            let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+            Self {
+                dir: tempfile::tempdir().expect("a scratch directory can be created"),
+                _alone: alone,
+            }
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            self.dir.path()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
