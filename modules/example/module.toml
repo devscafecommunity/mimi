@@ -1,0 +1,21 @@
+# A module is a folder with this file. The folder's name is the module's name.
+
+# What the module is for, in a line. `mimi modules list` shows it.
+description = "A small example: says a text back and adds two numbers"
+
+# The program MiMi starts, with its arguments. It runs in this folder and speaks the
+# Model Context Protocol on its standard input and output.
+command = ["python3", "server.py"]
+
+# Optional: variables the program gets. It inherits only PATH, HOME and a few like them,
+# never the keys in MiMi's own environment.
+# [env]
+# GAME_PORT = "9000"
+
+# Optional: "modern" or "legacy" when the program is known to speak only protocol
+# 2026-07-28, or only the versions before it. MiMi asks the program when this is left out.
+# era = "legacy"
+
+# Optional: how long the program may take to start and to answer one call, in seconds.
+# startup_timeout_secs = 20
+# call_timeout_secs = 60

@@ -33,6 +33,7 @@ Comprehensive documentation for the MiMi project.
 
 - [DESKTOP.md](./DESKTOP.md) — the desktop app: a conversation with the model in a window
 - [MEMORY.md](./MEMORY.md) — memories: `mimi memory`, recall in prompts, measurements
+- [MODULES.md](./MODULES.md) — modules: addons that give MiMi tools, written in any language or taken from MCP servers
 - [M2.1-NEO4J-SCHEMA.md](./M2.1-NEO4J-SCHEMA.md) — graph model, DDL, seed
 - [M3.1-DOCKER-ISOLATION.md](./M3.1-DOCKER-ISOLATION.md) — skill worker containers (Ryzu)
 - [M3.2-ODLAGUNA.md](./M3.2-ODLAGUNA.md) — watchdog & timeouts

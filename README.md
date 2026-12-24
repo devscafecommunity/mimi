@@ -73,6 +73,26 @@ Utilizamos um **Message Bus (Zenoh/NATS)** com serialização **FlatBuffers (Zer
 
 ---
 
+## 🧩 Módulos (addons)
+
+Um módulo dá ferramentas à MiMi para ver e agir fora dela: um jogo, um calendário, um
+dispositivo. É uma pasta em `modules/` com um `module.toml` e um programa, em qualquer
+linguagem, que fala o Model Context Protocol (MCP). Um servidor MCP já existente serve de
+módulo tal como está.
+
+```console
+$ mimi modules list
+example  A small example: says a text back and adds two numbers
+
+$ mimi modules call example add '{"a": 2, "b": 40}'
+42
+```
+
+Para escrever um módulo, copia `modules/example/`. Os detalhes estão em
+[docs/MODULES.md](./docs/MODULES.md).
+
+---
+
 ## 🚥 Como Iniciar (Em breve)
 
 > **Nota:** Este projeto está em fase de desenvolvimento ativo.

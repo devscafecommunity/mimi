@@ -3,6 +3,7 @@ members = [
     "crates/mimi-core",
     "crates/mimi-cli",
     "crates/mimi-desktop",
+    "crates/mimi-modules",
     "crates/ryzu-runtime",
 ]
 resolver = "2"

@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 mimi-core = { path = "../mimi-core" }
+mimi-modules = { path = "../mimi-modules" }
 ryzu-runtime = { path = "../ryzu-runtime", optional = true }
 tokio = { workspace = true }
 clap = { workspace = true, features = ["derive"] }

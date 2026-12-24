@@ -193,6 +193,10 @@ impl CommandHandler {
                 crate::cli::memory_commands::run(self, subcommand).await
             },
 
+            Some(Commands::Modules { subcommand }) => {
+                crate::cli::module_commands::run(self, subcommand).await
+            },
+
             Some(Commands::Daemon) => self.handle_daemon().await,
 
             Some(Commands::Repl {

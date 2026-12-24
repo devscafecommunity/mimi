@@ -190,6 +190,12 @@ pub enum Commands {
         subcommand: MemorySubcommand,
     },
 
+    /// Addons that give MiMi tools (folders with a `module.toml`)
+    Modules {
+        #[command(subcommand)]
+        subcommand: ModulesSubcommand,
+    },
+
     /// Long-running daemon (Pandora flush + Odlaguna supervisor loop)
     Daemon,
 
@@ -233,6 +239,31 @@ pub enum Commands {
         /// Show full build details
         #[arg(long)]
         full: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ModulesSubcommand {
+    /// List the modules that are installed
+    List,
+
+    /// Start a module and show the tools it has
+    Tools {
+        #[arg(value_name = "MODULE")]
+        module: String,
+    },
+
+    /// Start a module and run one of its tools
+    Call {
+        #[arg(value_name = "MODULE")]
+        module: String,
+
+        #[arg(value_name = "TOOL")]
+        tool: String,
+
+        /// The arguments as a JSON object, like '{"text": "olá"}'
+        #[arg(value_name = "ARGUMENTS")]
+        arguments: Option<String>,
     },
 }
 

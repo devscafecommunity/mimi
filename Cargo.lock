@@ -3662,6 +3662,7 @@ dependencies = [
  "jsonwebtoken",
  "log",
  "mimi-core",
+ "mimi-modules",
  "predicates",
  "reqwest",
  "rustyline",
@@ -3712,6 +3713,19 @@ dependencies = [
  "mimi-core",
  "serde_json",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "mimi-modules"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "toml",
  "tracing",
 ]
 
