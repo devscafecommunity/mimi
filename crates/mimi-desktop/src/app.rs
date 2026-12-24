@@ -40,6 +40,12 @@ pub enum Message {
     Link(markdown::Uri),
     /// A key was pressed while no widget wanted it.
     Key(keyboard::Event),
+    /// Start or stop playing the game together, on its own, between messages.
+    TogglePlay,
+    /// A moment to try another turn of play, if it is on and the last one is done.
+    PlayTick,
+    /// A turn of play finished, with the line to show for it.
+    PlayTurnDone(String),
 }
 
 /// One thing in the list of messages.
@@ -74,6 +80,8 @@ pub(crate) struct Note {
 pub(crate) enum NoteKind {
     Info,
     Trouble,
+    /// A turn of playing the game together, said on its own between messages.
+    Played,
 }
 
 impl Entry {
@@ -114,11 +122,20 @@ pub struct App {
     turns: u64,
     /// The entry whose text was copied last.
     pub(crate) copied: Option<usize>,
+    /// Whether the "play together" loop is on.
+    pub(crate) playing: bool,
+    /// A turn of play is running: a tick while this is set does not start another.
+    play_turn_in_flight: bool,
 }
 
 const STOPPED: &str = "Stopped. The unfinished answer is not part of the conversation.";
 const EMPTY_ANSWER: &str = "The model returned an empty answer.";
 const LINK_COPIED: &str = "Link copied";
+const PLAY_STARTED: &str =
+    "Playing Mindustry together now, between messages. Stop with the button.";
+const PLAY_STOPPED: &str = "Stopped playing.";
+/// How long between turns of play, while it is on.
+const PLAY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl App {
     /// A window on `brain` and the first tasks of its life. With an `opening` message
@@ -133,6 +150,8 @@ impl App {
             answering: None,
             turns: 0,
             copied: None,
+            playing: false,
+            play_turn_in_flight: false,
         };
         let opening = opening.map_or_else(Task::none, |text| Task::done(Message::Ask(text)));
         let first = Task::batch([app.check(), operation::focus(DRAFT), opening]);
@@ -180,15 +199,23 @@ impl App {
                 clipboard::write(uri.to_string())
             },
             Message::Key(_) => Task::none(),
+            Message::TogglePlay => self.toggle_play(),
+            Message::PlayTick => self.play_tick(),
+            Message::PlayTurnDone(text) => self.play_turn_done(text),
         }
     }
 
-    /// Escape is listened for only while there is an answer to stop.
+    /// Escape is listened for only while there is an answer to stop; a tick to try
+    /// another turn of play only while it is on.
     pub fn subscription(&self) -> Subscription<Message> {
-        match self.is_answering() {
-            true => keyboard::listen().map(Message::Key),
-            false => Subscription::none(),
+        let mut subscriptions = Vec::new();
+        if self.is_answering() {
+            subscriptions.push(keyboard::listen().map(Message::Key));
         }
+        if self.playing {
+            subscriptions.push(iced::time::every(PLAY_INTERVAL).map(|_| Message::PlayTick));
+        }
+        Subscription::batch(subscriptions)
     }
 
     fn check(&self) -> Task<Message> {
@@ -332,6 +359,38 @@ impl App {
             self.entries.pop();
         }
     }
+
+    fn toggle_play(&mut self) -> Task<Message> {
+        self.playing = !self.playing;
+        match self.playing {
+            true => {
+                self.entries
+                    .push(Entry::note(NoteKind::Played, PLAY_STARTED));
+                self.play_tick()
+            },
+            false => {
+                self.entries
+                    .push(Entry::note(NoteKind::Played, PLAY_STOPPED));
+                Task::none()
+            },
+        }
+    }
+
+    /// Starts a turn of play, unless it is off or one is already running: a tick that
+    /// arrives before the last turn is done is not stacked onto it.
+    fn play_tick(&mut self) -> Task<Message> {
+        if !self.playing || self.play_turn_in_flight {
+            return Task::none();
+        }
+        self.play_turn_in_flight = true;
+        Task::perform(self.brain.play_turn(), Message::PlayTurnDone)
+    }
+
+    fn play_turn_done(&mut self, said: String) -> Task<Message> {
+        self.play_turn_in_flight = false;
+        self.entries.push(Entry::note(NoteKind::Played, said));
+        to_latest()
+    }
 }
 
 /// Scrolls the conversation to its newest message. The list is anchored at the bottom,
@@ -370,6 +429,11 @@ mod tests {
         trouble: Option<String>,
         turns: Mutex<Vec<Turn>>,
         checks: Mutex<usize>,
+        /// Whether `status()` says playing is possible.
+        can_play: bool,
+        /// What `play_turn()` answers, and how many times it was called.
+        play_said: String,
+        plays: Mutex<usize>,
     }
 
     impl Scripted {
@@ -379,6 +443,9 @@ mod tests {
                 trouble: None,
                 turns: Mutex::default(),
                 checks: Mutex::default(),
+                can_play: false,
+                play_said: String::new(),
+                plays: Mutex::default(),
             })
         }
 
@@ -389,6 +456,22 @@ mod tests {
                 trouble: Some(trouble.to_string()),
                 turns: Mutex::default(),
                 checks: Mutex::default(),
+                can_play: false,
+                play_said: String::new(),
+                plays: Mutex::default(),
+            })
+        }
+
+        /// A brain that can play, and says `play_said` for every turn of it.
+        fn playable(play_said: &str) -> Arc<Self> {
+            Arc::new(Scripted {
+                events: vec![],
+                trouble: None,
+                turns: Mutex::default(),
+                checks: Mutex::default(),
+                can_play: true,
+                play_said: play_said.to_string(),
+                plays: Mutex::default(),
             })
         }
 
@@ -398,6 +481,10 @@ mod tests {
 
         fn checks(&self) -> usize {
             *self.checks.lock().unwrap()
+        }
+
+        fn plays(&self) -> usize {
+            *self.plays.lock().unwrap()
         }
     }
 
@@ -409,6 +496,7 @@ mod tests {
                 trouble: self.trouble.clone(),
                 memory: "3 memories".to_string(),
                 modules: "none found".to_string(),
+                can_play: self.can_play,
             };
             async move { status }.boxed()
         }
@@ -416,6 +504,12 @@ mod tests {
         fn answer(&self, turn: Turn) -> BoxStream<'static, Event> {
             self.turns.lock().unwrap().push(turn);
             stream::iter(self.events.clone()).boxed()
+        }
+
+        fn play_turn(&self) -> BoxFuture<'static, String> {
+            *self.plays.lock().unwrap() += 1;
+            let said = self.play_said.clone();
+            async move { said }.boxed()
         }
     }
 
@@ -919,5 +1013,77 @@ mod tests {
         ));
         drive(&mut down, ask("Hello?"));
         shot("unreachable", &down);
+    }
+
+    // ---- playing together -------------------------------------------------
+
+    #[test]
+    fn test_the_play_button_is_offered_only_when_a_playable_module_was_found() {
+        let cannot = app_on(hello());
+        assert!(simulator(&cannot).find("Play Mindustry").is_err());
+
+        let can = app_on(Scripted::playable("state\nwave 3"));
+        assert!(simulator(&can).find("Play Mindustry").is_ok());
+    }
+
+    #[test]
+    fn test_toggling_play_on_starts_a_turn_and_shows_it() {
+        let brain = Scripted::playable("state\nwave 3, 100% health");
+        let mut app = app_on(brain.clone());
+
+        drive(&mut app, Message::TogglePlay);
+
+        assert_eq!(brain.plays(), 1);
+        assert!(app.playing);
+        assert_eq!(
+            shown(&app).last().unwrap(),
+            "Played: state\nwave 3, 100% health"
+        );
+    }
+
+    #[test]
+    fn test_toggling_play_off_stops_it_and_says_so() {
+        let brain = Scripted::playable("state\nwave 3");
+        let mut app = app_on(brain.clone());
+        drive(&mut app, Message::TogglePlay);
+
+        drive(&mut app, Message::TogglePlay);
+
+        assert!(!app.playing);
+        assert_eq!(shown(&app).last().unwrap(), "Played: Stopped playing.");
+        // A tick that arrives after play was turned off starts no further turn.
+        let plays_so_far = brain.plays();
+        let _ = app.update(Message::PlayTick);
+        assert_eq!(brain.plays(), plays_so_far);
+    }
+
+    #[test]
+    fn test_a_tick_during_a_turn_does_not_start_another_one_on_top_of_it() {
+        let brain = Scripted::playable("state\nwave 3");
+        let mut app = app_on(brain.clone());
+        // The task from turning play on is not run: the turn is "in flight".
+        let _ = app.update(Message::TogglePlay);
+        assert_eq!(brain.plays(), 1);
+
+        let _ = app.update(Message::PlayTick);
+        let _ = app.update(Message::PlayTick);
+
+        assert_eq!(
+            brain.plays(),
+            1,
+            "no new turn starts while one is still running"
+        );
+    }
+
+    #[test]
+    fn test_once_a_turn_finishes_the_next_tick_starts_another() {
+        let brain = Scripted::playable("state\nwave 3");
+        let mut app = app_on(brain.clone());
+        let _ = app.update(Message::TogglePlay);
+
+        let _ = app.update(Message::PlayTurnDone("state\nwave 3".to_string()));
+        let _ = app.update(Message::PlayTick);
+
+        assert_eq!(brain.plays(), 2);
     }
 }

@@ -101,6 +101,9 @@ em vez de uma pessoa nomear uma de cada vez. A app desktop faz o mesmo dentro da
 conversa, sem painel nenhum: diz o que fizeste ("entrei no jogo na porta 6859, diz oi")
 e o modelo decide se vale a pena usar uma ferramenta e com que argumentos.
 
+A app desktop tem ainda um botão "Play Mindustry": joga sozinha, entre mensagens,
+enquanto continuas a conversar com ela.
+
 Para escrever um módulo, copia `modules/example/`. Os detalhes estão em
 [docs/MODULES.md](./docs/MODULES.md).
 

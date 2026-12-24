@@ -1,6 +1,9 @@
 //! The real brain's module-tool-use path: with modules found, the model is asked
 //! whether to use one before the answer is written; with none, nothing changes from
-//! the plain conversation (`brain_with_stand_in.rs`).
+//! the plain conversation (`brain_with_stand_in.rs`). Also the "play together" loop:
+//! one turn reads the state for context and runs a tool on its own.
+//!
+//! One test, because the brain is configured by the environment of the process.
 
 #[path = "../../mimi-cli/tests/mock_ollama/mod.rs"]
 mod mock_ollama;
@@ -50,7 +53,7 @@ async fn ask(brain: &Mimi, message: &str) -> Vec<Event> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_turn_may_use_a_module_tool_before_it_is_answered() {
+async fn a_turn_may_use_a_module_tool_and_play_a_turn_on_its_own() {
     let empty = tempfile::tempdir().unwrap();
 
     // No module is found: the model is asked once, for the answer itself, same as
@@ -140,4 +143,77 @@ async fn a_turn_may_use_a_module_tool_before_it_is_answered() {
     // What modules were found is shown.
     let status = brain.status().await;
     assert_eq!(status.modules, "2 (example, mindustry)");
+
+    // Playing together: one turn reads the state for context (not offered as a
+    // choice), lets the model pick a real tool, and runs it for real.
+    let mock = mock_mindustry::MockMindustry::start(&mindustry_state());
+    let reply = r#"{"tool": "chat", "arguments": {"text": "oi"}}"#;
+    let ollama = MockOllama::start(reply);
+    point_at(&ollama.url, &with_only_mindustry_on(mock.port));
+    let brain = Mimi::from_env();
+
+    let status = brain.status().await;
+    assert!(status.can_play, "{status:?}");
+
+    let said = brain.play_turn().await;
+
+    assert_eq!(said, "chat\nSent to the game's chat: oi");
+    assert!(mock.received().iter().any(|line| line == "MSG;oi"));
+    let chat = &ollama.chats()[0];
+    let prompt = mock_ollama::messages(chat)
+        .into_iter()
+        .map(|(_, content)| content)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(prompt.contains("Wave 3"), "{prompt}");
+    assert!(
+        !prompt.contains("- state:"),
+        "state is not offered as a choice: {prompt}"
+    );
+
+    // Without the module, playing says so plainly and is not even offered.
+    let empty = tempfile::tempdir().unwrap();
+    let ollama = MockOllama::start("x");
+    point_at(&ollama.url, empty.path());
+    let brain = Mimi::from_env();
+
+    let status = brain.status().await;
+    assert!(!status.can_play);
+    let said = brain.play_turn().await;
+    assert!(said.contains("no `mindustry` module installed"), "{said}");
+    assert!(
+        ollama.chats().is_empty(),
+        "the model is never asked without the module"
+    );
+}
+
+#[path = "../../mimi-cli/tests/mock_mindustry/mod.rs"]
+mod mock_mindustry;
+
+fn mindustry_state() -> serde_json::Value {
+    serde_json::json!({
+        "tick": 1, "time": 500, "wave": 3, "waveTime": 900,
+        "mapWidth": 256, "mapHeight": 256,
+        "resources": { "copper": 400 }, "inventory": {},
+        "power": { "produced": 10, "consumed": 5, "stored": 100, "capacity": 200 },
+        "core": { "hp": 0.95, "x": 15, "y": 15, "size": 3 },
+        "player": { "x": 15, "y": 15, "alive": true, "hp": 1.0 },
+        "enemies": [], "friendlyUnits": [], "buildings": [], "grid": [],
+        "actionFailed": false,
+    })
+}
+
+/// A `modules/` folder with only `mindustry`, pointed at a mock mod on `port`.
+fn with_only_mindustry_on(port: u16) -> std::path::PathBuf {
+    let root = tempfile::tempdir().unwrap().keep();
+    let dir = root.join("mindustry");
+    std::fs::create_dir_all(&dir).unwrap();
+    let server = shipped_modules().join("mindustry/server.py");
+    let manifest = format!(
+        "description = 'x'\ncommand = ['python3', {:?}]\n[env]\nMINDUSTRY_HOST = '127.0.0.1'\n\
+         MINDUSTRY_PORT = '{port}'\nMINDUSTRY_CONNECT_TIMEOUT = '2'\n",
+        server.to_str().unwrap()
+    );
+    std::fs::write(dir.join("module.toml"), manifest).unwrap();
+    root
 }

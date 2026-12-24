@@ -48,6 +48,7 @@ fn header(app: &App) -> Element<'_, Message> {
         space::horizontal(),
         modules(app.status.as_ref()),
         memory(app.status.as_ref()),
+        play_button(app),
         new_conversation,
     ]
     .spacing(14)
@@ -64,6 +65,30 @@ fn header(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .style(style::bar)
         .into()
+}
+
+/// Lets the game be played together, between messages. Shown only once a module that
+/// can be played was found: there is nothing to offer otherwise.
+fn play_button(app: &App) -> Element<'_, Message> {
+    let can_play = app.status.as_ref().is_some_and(|status| status.can_play);
+    if !can_play {
+        return space::horizontal().width(0).into();
+    }
+    let label = match app.playing {
+        true => "Stop playing",
+        false => "Play Mindustry",
+    };
+    match app.playing {
+        true => button(text(label).size(13))
+            .padding([6, 12])
+            .style(style::stop())
+            .on_press(Message::TogglePlay),
+        false => button(text(label).size(13))
+            .padding([6, 12])
+            .style(style::quiet())
+            .on_press(Message::TogglePlay),
+    }
+    .into()
 }
 
 /// The model in use, with a dot that says whether it can be asked.
@@ -264,6 +289,7 @@ fn note(note: &Note) -> Element<'_, Message> {
     let tint: Color = match note.kind {
         NoteKind::Info => style::TEXT_FAINT,
         NoteKind::Trouble => style::FAIL,
+        NoteKind::Played => style::OK,
     };
     container(text(note.text.as_str()).size(13).color(style::TEXT_DIM))
         .padding([8, 12])

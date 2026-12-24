@@ -90,8 +90,12 @@ fn test_a_turn_that_fails_is_said_and_the_next_turn_is_still_tried() {
     )
     .assert()
     .success()
-    .stdout(predicate::str::contains("Turn 1: failed"))
-    .stdout(predicate::str::contains("Turn 2: failed"))
+    .stdout(predicate::str::contains(
+        "Turn 1: could not decide what to do",
+    ))
+    .stdout(predicate::str::contains(
+        "Turn 2: could not decide what to do",
+    ))
     .stdout(predicate::str::contains("not one of the tools offered"));
 
     assert_eq!(
