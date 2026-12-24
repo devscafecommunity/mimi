@@ -86,6 +86,10 @@ example  A small example: says a text back and adds two numbers
 
 $ mimi modules call example add '{"a": 2, "b": 40}'
 42
+
+$ mimi modules ask example "What is 7 plus 35?"
+add
+42
 ```
 
 Para escrever um módulo, copia `modules/example/`. Os detalhes estão em

@@ -265,6 +265,15 @@ pub enum ModulesSubcommand {
         #[arg(value_name = "ARGUMENTS")]
         arguments: Option<String>,
     },
+
+    /// Let the model choose one of its tools and the arguments, and run it
+    Ask {
+        #[arg(value_name = "MODULE")]
+        module: String,
+
+        #[arg(value_name = "TASK")]
+        task: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]

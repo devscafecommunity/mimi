@@ -49,6 +49,67 @@ pub async fn stream_ai_with_fallback(
     first_answer(breaker, &candidates, &request, Some(on_text)).await
 }
 
+/// Like [`invoke_ai_with_fallback`], but the answer is a JSON document following
+/// `schema` instead of text.
+///
+/// An adapter that does not support structured output is a failure like any other, so
+/// the next one in the chain is tried.
+pub async fn structured_ai_with_fallback(
+    breaker: &CircuitBreaker,
+    chain: &[AdapterConfig],
+    request: AiRequest,
+    schema: &serde_json::Value,
+) -> AdapterResult<serde_json::Value> {
+    let candidates = candidates(chain).await?;
+    first_structured(breaker, &candidates, &request, schema).await
+}
+
+async fn first_structured(
+    breaker: &CircuitBreaker,
+    candidates: &[Candidate],
+    request: &AiRequest,
+    schema: &serde_json::Value,
+) -> AdapterResult<serde_json::Value> {
+    let mut failures = Vec::new();
+
+    for (position, candidate) in candidates.iter().enumerate() {
+        let guarded = position == 0;
+        if guarded && !breaker.allow_request() {
+            breaker.record_fallback();
+            failures.push(Failure {
+                label: candidate.label.clone(),
+                error: AdapterError::ApiError(
+                    "not called: circuit open after repeated failures".to_string(),
+                ),
+            });
+            continue;
+        }
+
+        let adapter = candidate.adapter.lock().await;
+        let outcome = adapter.invoke_structured(request.clone(), schema).await;
+        drop(adapter);
+        if guarded {
+            match &outcome {
+                Ok(_) => breaker.record_success(),
+                Err(_) => breaker.record_failure(),
+            }
+        }
+
+        match outcome {
+            Ok(document) => return Ok(document),
+            Err(error) => {
+                warn!(target: "circuit.ai", adapter = %candidate.label, %error, "adapter failed");
+                failures.push(Failure {
+                    label: candidate.label.clone(),
+                    error,
+                });
+            },
+        }
+    }
+
+    Err(summarise(failures))
+}
+
 async fn candidates(chain: &[AdapterConfig]) -> AdapterResult<Vec<Candidate>> {
     let mut candidates = Vec::with_capacity(chain.len());
     for config in chain {
@@ -165,6 +226,7 @@ mod tests {
         pieces: &'static [&'static str],
         reply: Reply,
         calls: Arc<AtomicUsize>,
+        structured: Option<Reply>,
     }
 
     #[async_trait::async_trait]
@@ -212,10 +274,45 @@ mod tests {
         fn adapter_name(&self) -> String {
             "scripted".to_string()
         }
+
+        async fn invoke_structured(
+            &self,
+            _request: AiRequest,
+            schema: &serde_json::Value,
+        ) -> AdapterResult<serde_json::Value> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            match self.structured {
+                Some(Ok(document)) => {
+                    Ok(serde_json::json!({ "document": document, "schema": schema }))
+                },
+                Some(Err(error)) => Err(error()),
+                None => Err(AdapterError::Unsupported {
+                    adapter: self.adapter_name(),
+                    feature: "structured output",
+                }),
+            }
+        }
     }
 
     fn candidate(label: &str, reply: Reply) -> (Candidate, Arc<AtomicUsize>) {
         streaming_candidate(label, &[], reply)
+    }
+
+    fn structured_candidate(label: &str, reply: Reply) -> (Candidate, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let adapter: SharedAdapter = Arc::new(Mutex::new(Scripted {
+            pieces: &[],
+            reply: Err(down),
+            calls: Arc::clone(&calls),
+            structured: Some(reply),
+        }));
+        (
+            Candidate {
+                label: label.to_string(),
+                adapter,
+            },
+            calls,
+        )
     }
 
     fn streaming_candidate(
@@ -228,6 +325,7 @@ mod tests {
             pieces,
             reply,
             calls: Arc::clone(&calls),
+            structured: None,
         }));
         (
             Candidate {
@@ -398,5 +496,51 @@ mod tests {
         assert!(matches!(error, AdapterError::NetworkError(_)));
         assert_eq!(seen, "half an ans");
         assert_eq!(alternate_calls.load(Ordering::SeqCst), 0);
+    }
+
+    fn schema() -> serde_json::Value {
+        serde_json::json!({ "type": "object" })
+    }
+
+    #[tokio::test]
+    async fn structured_output_from_the_primary_is_the_only_call_made() {
+        let (primary, _) = structured_candidate("primary", Ok(r#"{"tool": "echo"}"#));
+        let (alternate, alternate_calls) = structured_candidate("alternate", Ok("{}"));
+
+        let document = first_structured(&breaker(), &[primary, alternate], &request(), &schema())
+            .await
+            .unwrap();
+
+        assert_eq!(document["document"], r#"{"tool": "echo"}"#);
+        assert_eq!(document["schema"], schema());
+        assert_eq!(alternate_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_adapter_that_does_not_support_structured_output_falls_back() {
+        let (primary, _) = candidate("primary", Ok("prose, not asked for"));
+        let (alternate, _) = structured_candidate("alternate", Ok("{}"));
+
+        let document = first_structured(&breaker(), &[primary, alternate], &request(), &schema())
+            .await
+            .unwrap();
+
+        assert_eq!(document["document"], "{}");
+    }
+
+    #[tokio::test]
+    async fn when_every_adapter_fails_structured_output_the_error_names_them_all() {
+        let (primary, _) = structured_candidate("primary", Err(down));
+        let (alternate, _) = structured_candidate("alternate", Err(slow));
+
+        let error = first_structured(&breaker(), &[primary, alternate], &request(), &schema())
+            .await
+            .unwrap_err();
+
+        let AdapterError::AllAdaptersFailed(causes) = error else {
+            panic!("expected AllAdaptersFailed, got {error:?}");
+        };
+        assert!(causes.contains("primary: network error: connection refused"));
+        assert!(causes.contains("alternate: timeout after 300000ms"));
     }
 }

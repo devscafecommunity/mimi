@@ -1,8 +1,11 @@
 //! `mimi modules`, through the binary.
 
+mod mock_ollama;
+
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
+use mock_ollama::{MockOllama, NO_GRAPH};
 use predicates::prelude::*;
 
 /// `mimi modules ...` looking for modules in `root` only.
@@ -206,5 +209,95 @@ mod the_example_module {
             .stderr(predicate::str::contains(
                 "refused tools/call: there is no tool named 'dig'",
             ));
+    }
+}
+
+/// `mimi modules ask`, against the stand-in model server.
+mod the_model_chooses_a_tool {
+    use super::*;
+
+    /// `mimi modules ask ...` with the stand-in at `endpoint` as the only model server.
+    fn ask(endpoint: &str, root: &Path, args: &[&str]) -> Command {
+        let mut command = modules(root, &["ask"]);
+        command
+            .args(args)
+            .env("MIMI_ADAPTER_TYPE", "ollama")
+            .env("MIMI_ADAPTER_ENDPOINT", endpoint)
+            .env("OLLAMA_MODEL", "mock-model")
+            .env("MIMI_ADAPTER_FALLBACK", "off")
+            .env(NO_GRAPH.0, NO_GRAPH.1);
+        command
+    }
+
+    #[test]
+    fn test_the_tool_the_model_names_is_run_with_the_arguments_it_gives() {
+        let ollama = MockOllama::start(r#"{"tool": "add", "arguments": {"a": 2, "b": 40}}"#);
+
+        ask(&ollama.url, &shipped(), &["example", "What is 2 plus 40?"])
+            .assert()
+            .success()
+            .stdout("add\n42\n");
+
+        // The schema sent to the model offers only the module's own tools.
+        let chat = &ollama.chats()[0];
+        assert_eq!(
+            chat["format"]["properties"]["tool"]["enum"],
+            serde_json::json!(["echo", "add"])
+        );
+    }
+
+    #[test]
+    fn test_the_reason_the_model_gives_is_shown_with_the_tool() {
+        let ollama = MockOllama::start(
+            r#"{"tool": "echo", "arguments": {"text": "oi"}, "reason": "it only has to answer"}"#,
+        );
+
+        ask(&ollama.url, &shipped(), &["example", "say oi"])
+            .assert()
+            .success()
+            .stdout("echo (it only has to answer)\noi\n");
+    }
+
+    #[test]
+    fn test_a_tool_the_module_does_not_have_fails_the_command() {
+        let ollama = MockOllama::start(r#"{"tool": "dig", "arguments": {}}"#);
+
+        ask(&ollama.url, &shipped(), &["example", "dig a hole"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("not one of the tools offered"));
+    }
+
+    #[test]
+    fn test_prose_instead_of_the_document_asked_for_fails_the_command() {
+        // The Ollama client itself refuses this before `decide` ever sees it.
+        let ollama = MockOllama::start("Sure, I would call the add tool.");
+
+        ask(&ollama.url, &shipped(), &["example", "add 2 and 2"])
+            .assert()
+            .code(4)
+            .stderr(predicate::str::contains("did not answer with JSON"));
+    }
+
+    #[test]
+    fn test_a_module_with_no_tools_is_not_asked_at_all() {
+        let root = tempfile::tempdir().unwrap();
+        module(
+            root.path(),
+            "idle",
+            "description = 'x'\ncommand = ['python3', 'server.py']\n",
+        );
+        std::fs::write(
+            root.path().join("idle").join("server.py"),
+            "import sys, json\nfor line in sys.stdin:\n    message = json.loads(line)\n    if 'id' not in message:\n        continue\n    if message['method'] == 'server/discover':\n        result = {'supportedVersions': ['2026-07-28']}\n    else:\n        result = {'tools': []}\n    print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}))\n    sys.stdout.flush()\n",
+)
+        .unwrap();
+        // The mock is started so a call to it would fail this test, even unreached.
+        let ollama = MockOllama::failing("500 Internal Server Error", "should not be called");
+
+        ask(&ollama.url, root.path(), &["idle", "x"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("no tools to choose from"));
     }
 }

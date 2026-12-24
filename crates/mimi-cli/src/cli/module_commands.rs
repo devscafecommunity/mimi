@@ -1,8 +1,10 @@
 //! `mimi modules`: the addons that give MiMi tools, and what they can do.
 
+use mimi_core::circuit_breakers;
 use mimi_modules::{search_roots, Catalog, Module, ModuleError, Session, Tool, ToolOutcome};
 use serde_json::{json, Value};
 
+use crate::ai::{decide, structured_ai_with_fallback, AiRequest};
 use crate::cli::commands::ModulesSubcommand;
 use crate::cli::error::{CliError, CliResult, EXIT_GENERAL_ERROR, EXIT_SUCCESS};
 use crate::cli::{CommandHandler, OutputFormat};
@@ -57,6 +59,13 @@ pub(crate) async fn run(handler: &CommandHandler, command: ModulesSubcommand) ->
             let outcome = session.call(&tool, arguments).await;
             session.close().await;
             answered(outcome?)
+        },
+        ModulesSubcommand::Ask { module, task } => {
+            let module = catalog.find(&module)?;
+            let mut session = Session::start(module).await?;
+            let outcome = asked(handler, &mut session, &task).await;
+            session.close().await;
+            outcome?
         },
     };
 
@@ -179,6 +188,39 @@ fn answered(outcome: ToolOutcome) -> Report {
         document: json!(outcome),
         exit_code,
     }
+}
+
+/// Lets the model choose a tool of `session` for `task`, and runs it.
+async fn asked(handler: &CommandHandler, session: &mut Session, task: &str) -> CliResult<Report> {
+    let tools = session.tools().await?;
+    let breakers = circuit_breakers();
+    let adapters = handler.adapter_chain()?;
+    let structured = |request: AiRequest, schema: Value| async move {
+        structured_ai_with_fallback(&breakers.ai, &adapters, request, &schema).await
+    };
+    let decision = decide(&tools, task, structured)
+        .await
+        .map_err(crate::ai::adapter_to_cli)?;
+
+    let outcome = session
+        .call(&decision.tool, decision.arguments.clone())
+        .await?;
+    let exit_code = match outcome.is_error {
+        true => EXIT_GENERAL_ERROR,
+        false => EXIT_SUCCESS,
+    };
+    let mut lines = Vec::new();
+    if let Some(reason) = &decision.reason {
+        lines.push(format!("{} ({reason})", decision.tool));
+    } else {
+        lines.push(decision.tool.clone());
+    }
+    lines.push(outcome.text.clone());
+    Ok(Report {
+        lines,
+        document: json!({ "tool": decision.tool, "arguments": decision.arguments, "reason": decision.reason, "outcome": outcome }),
+        exit_code,
+    })
 }
 
 fn print(output: OutputFormat, report: &Report) -> CliResult<()> {

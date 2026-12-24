@@ -12,8 +12,8 @@ Two things follow from that choice:
 - **An MCP server is a module as it is.** A `module.toml` that names its command is
   enough (see [Using an MCP server](#using-an-mcp-server-as-a-module)).
 
-Today MiMi finds modules, shows their tools and runs a tool you name. Letting the model
-choose the tool is the next step and is not in MiMi yet.
+MiMi finds modules, shows their tools, runs a tool you name, or lets the model choose
+one itself and the arguments for it.
 
 ## Commands
 
@@ -35,6 +35,20 @@ $ mimi modules call example add '{"a": 2, "b": 40}'
   arguments; optional arguments are in brackets.
 - `mimi modules call <module> <tool> [arguments]` runs one tool. The arguments are one
   JSON object; without them the tool gets `{}`.
+- `mimi modules ask <module> "<task>"` starts the module, shows the model its tools
+  (name, description, arguments) and asks it to choose one and the arguments for it,
+  with structured output. MiMi then runs that tool. The model's own answer is shown
+  first, with its reason when it gives one, then the tool's own answer:
+
+  ```console
+  $ mimi modules ask example "What is 7 plus 35?"
+  add
+  42
+  ```
+
+  A choice that is not one of the module's tools, or an answer that is not the document
+  asked for, fails the command instead of guessing. `--output json` shows the tool, the
+  arguments, the reason and the tool's outcome together.
 - `--output json` after `modules` prints a document instead: `mimi modules --output json
   tools example` has each tool's full JSON Schema.
 
@@ -46,6 +60,7 @@ Each command starts the program, uses it and closes it.
 | 1 | The tool ran and reported a failure (its text is printed), or the module could not be started, stopped, took too long or refused the request |
 | 2 | The arguments are not a JSON object |
 | 3 | The module's `module.toml` is wrong |
+| 4, 5, 6 | `ask` only: the model's own backend failed — network, auth, or model not found, same as `mimi query` |
 | 6 | There is no module of that name |
 
 ## Where modules live

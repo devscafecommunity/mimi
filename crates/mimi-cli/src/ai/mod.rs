@@ -17,6 +17,7 @@ pub mod prompt_templates;
 pub mod registry;
 pub mod retry_strategy;
 pub mod runtime;
+pub mod tool_choice;
 
 pub use adapter::{
     AdapterCapabilities, AdapterInitParams, AiAdapter, AiRequest, AiResponse, Exchange,
@@ -26,7 +27,9 @@ pub use config::{AdapterConfig, AdapterFallbacks};
 pub use error::{AdapterError, AdapterResult};
 pub use factory::AdapterFactory;
 pub use gemini_adapter::GeminiAdapter;
-pub use guarded_invoke::{invoke_ai_with_fallback, stream_ai_with_fallback};
+pub use guarded_invoke::{
+    invoke_ai_with_fallback, stream_ai_with_fallback, structured_ai_with_fallback,
+};
 pub use health::AdapterHealth;
 pub use health_checker::HealthChecker;
 pub use ollama_adapter::OllamaAdapter;
@@ -37,4 +40,5 @@ pub use runtime::{
     adapter_to_cli, invoke_prompt, invoke_prompt_with_context, resolve_adapter_chain,
     resolve_adapter_config,
 };
+pub use tool_choice::{decide, Decision};
 // `invoke_prompt` kept exported for debug adapter test and legacy callers.
