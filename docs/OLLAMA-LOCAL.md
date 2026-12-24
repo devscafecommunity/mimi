@@ -10,13 +10,18 @@ With no API key configured, MiMi talks to a local [Ollama](https://ollama.com) s
 # 1. Ollama running as a service (https://ollama.com/download)
 systemctl status ollama
 
-# 2. Pull the default local model (3.3 GB)
+# 2. Pull the default local models: chat (3.3 GB) and embeddings (338 MB)
 ollama pull qwen3.5:4b-q4_K_M
+ollama pull embeddinggemma:300m-qat-q8_0
 
 # 3. Check from MiMi — no environment variables needed
-cargo run -p mimi-cli -- debug adapter-test ollama
+cargo run -p mimi-cli -- debug adapter-test ollama   # chat and embeddings
 cargo run -p mimi-cli -- query "Olá, MiMi!"
 ```
+
+On a terminal `query` prints the answer while the model writes it. Piped output, `--output json`
+and `--output yaml` get the complete answer at once; `--stream` and `--no-stream` force either
+behaviour for text output.
 
 ## How the backend is chosen
 
@@ -38,7 +43,9 @@ Environment variables win over the TOML config, which wins over the built-in def
 | `OLLAMA_MODEL` | `qwen3.5:4b-q4_K_M` | Model tag, as shown by `ollama list` |
 | `OLLAMA_NUM_CTX` | `8192` | Context window in tokens. Changing it reloads the model |
 | `OLLAMA_THINK` | `false` | `true` / `false` / `auto` (model decides). `true` fails on models without thinking support |
+| `OLLAMA_EMBED_MODEL` | `embeddinggemma:300m-qat-q8_0` | Model used for embeddings |
 | `MIMI_ADAPTER_TIMEOUT` | `300000` | Request timeout in ms |
+| `MIMI_ADAPTER_FALLBACK` | `auto` | `off` keeps every prompt on this server, see below |
 
 Thinking is off by default locally because it multiplies latency on a small GPU: on the
 reference machine a one-word answer took 0.2 s without thinking and about 10 s with it
@@ -58,7 +65,8 @@ loading a model), Ollama 0.34, `qwen3.5:4b-q4_K_M`:
 - Generation speed: about 70 tokens/s.
 - Model load: about 6 s once the file is in the page cache; the very first load took about 60 s,
   which is why the local timeout is 5 minutes.
-- About 2.4 GB of VRAM stays free at the default context, enough for a small embedding model.
+- With the embedding model loaded as well, both run 100% on the GPU and about 2.3 GB of VRAM
+  stays free (5888 MiB of 8192 in use, desktop included).
 
 Other tags that are candidates for 8 GB, by download size (not benchmarked here):
 
@@ -74,14 +82,58 @@ After switching, confirm the model is fully on the GPU:
 ollama ps        # PROCESSOR should read "100% GPU"
 ```
 
+## Embeddings
+
+`embeddinggemma:300m-qat-q8_0` is the default: multilingual, 768 dimensions, about 0.6 GB of
+VRAM, and it stays on the GPU next to the chat model. It reads at most 2048 tokens per text, so
+longer documents have to be split before they are embedded.
+
+It was picked by measuring three candidates on this machine with the chat model loaded, on 24
+questions in Portuguese and English over 24 short texts that are easy to confuse (three
+different ports, three different meetings, and so on):
+
+| Model | Right text ranked first | Extra VRAM | Placement |
+|-------|-------------------------|------------|-----------|
+| `embeddinggemma:300m-qat-q8_0` | 23 of 24 | 593 MiB | 100% GPU |
+| `bge-m3:567m-fp16` | 22 of 24 | 807 MiB | 100% GPU |
+| `qwen3-embedding:0.6b` | 22 of 24 | 1670 MiB | 61% GPU, rest on the CPU |
+
+Once loaded, one query takes roughly 50 to 90 ms with any of them. `embeddinggemma-2` could not be tried: it needs a
+newer Ollama than 0.34. Vectors from different models cannot be mixed, so changing
+`OLLAMA_EMBED_MODEL` means embedding the stored texts again.
+
+## Structured output
+
+The adapter can ask for an answer in a fixed JSON shape (`AiAdapter::invoke_structured` with a
+JSON Schema). The local server constrains the model to the schema. Ollama Cloud does not, so
+there the answer is only guaranteed to be JSON.
+
+## When the model cannot answer
+
+`query` and `exec` fail with the cause and a non-zero exit code:
+
+| Exit code | Meaning | Typical message |
+|-----------|---------|-----------------|
+| 4 | The server could not be reached, timed out or is rate limiting | `cannot reach Ollama at http://localhost:11434 (Connection refused …)` |
+| 5 | The API key was rejected | `ERROR [E_AUTH]: …` |
+| 6 | The model is not there | `model '…' is not available: run ollama pull …` |
+| 1 | Several adapters were tried and all failed | `all adapters failed: ollama (…): …; gemini: …` |
+
+Other backends stand in for the local server only when their own key is set: Ollama Cloud with
+`OLLAMA_API_KEY` (keep `OLLAMA_ENDPOINT` pointing at the local server, or the key makes the
+cloud the primary) and Gemini with `GEMINI_API_KEY`. Each uses its own endpoint and default
+model. With a key set, a prompt the local server could not answer is sent to that service;
+`MIMI_ADAPTER_FALLBACK=off` prevents that. An answer that has started to print is never
+continued by another backend.
+
 ## Troubleshooting
 
 | Symptom | Fix |
 |---------|-----|
-| `Connection refused` on port 11434 | `systemctl start ollama` (or `ollama serve`) |
-| `Model '…' is not available: run ollama pull …` | Pull the model, or set `OLLAMA_MODEL` to one from `ollama list` |
+| `cannot reach Ollama at …` | `systemctl start ollama` (or `ollama serve`) |
+| `model '…' is not available: run ollama pull …` | Pull the model, or set `OLLAMA_MODEL` to one from `ollama list` |
+| `Embeddings unavailable` in `debug adapter-test` | `ollama pull embeddinggemma:300m-qat-q8_0` |
 | Slow answers, `ollama ps` shows a CPU share | Lower `OLLAMA_NUM_CTX` or use a smaller model |
-| Answer is `AI services temporarily unavailable` | The local call failed; the cause is in the `WARN primary adapter failed` log line |
 
 ## Live tests
 

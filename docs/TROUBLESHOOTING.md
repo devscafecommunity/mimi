@@ -67,7 +67,8 @@ An Odlaguna background supervisor must not run for one-shot `mimi exec` (it keep
 - Local Ollama (default): `ollama ps` / `ollama list`, then see [OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md).
 - Ollama Cloud: set `OLLAMA_API_KEY` (endpoint then defaults to `https://ollama.com`).
 - Test the key: see [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md).
-- Optional Gemini fallback: `GEMINI_API_KEY`.
+- Optional stand-ins when the primary adapter fails: Ollama Cloud (`OLLAMA_API_KEY`) and Gemini (`GEMINI_API_KEY`); `MIMI_ADAPTER_FALLBACK=off` disables them.
+- The exit code tells the kinds of failure apart: 4 unreachable or timed out, 5 rejected key, 6 missing model.
 - Run `mimi debug status` (when backend is connected).
 - Increase adapter timeout in config; see `M1.5.5-PERFORMANCE-MONITORING.md`.
 
