@@ -20,6 +20,7 @@ pub mod odlaguna_intervention;
 pub mod odlaguna_supervisor;
 pub mod pandora_client;
 pub mod pandora_integration;
+pub mod pandora_memory;
 pub mod priscilla;
 pub mod priscilla_failure;
 pub mod routing;
@@ -55,6 +56,9 @@ pub use pandora_integration::{
     checkpoint_interval_from_env, checkpoint_mimi_state, execute_next_task_with_pandora,
     execute_task_with_context, fetch_task_context, flush_interval_from_env, flush_with_retry,
     restore_mimi_state, PandoraBusMessage, PandoraFlushLoop, TaskContextPayload, TaskRunSummary,
+};
+pub use pandora_memory::{
+    Embedding, Memory, MemoryError, MemoryInventory, MemoryResult, MemorySpace, Recalled,
 };
 pub use priscilla::{
     CritiqueCommentaryMessage, PriscillaAdvisor, PriscillaConfig, TaskDraftMessage,

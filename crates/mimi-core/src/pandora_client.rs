@@ -182,6 +182,7 @@ pub struct PandoraClient {
     l1_cache: Arc<Mutex<L1ContextCache>>,
     checkpoint_store: Arc<Mutex<Option<MimiCheckpoint>>>,
     odlaguna_audit: Arc<Mutex<Vec<OdlagunaAuditRecord>>>,
+    pub(crate) shelf: Mutex<crate::pandora_memory::Shelf>,
 }
 
 impl PandoraClient {
@@ -217,6 +218,7 @@ impl PandoraClient {
             l1_cache,
             checkpoint_store,
             odlaguna_audit,
+            shelf: Mutex::default(),
         })
     }
 
