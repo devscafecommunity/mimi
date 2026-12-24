@@ -197,6 +197,16 @@ impl CommandHandler {
                 crate::cli::module_commands::run(self, subcommand).await
             },
 
+            Some(Commands::Play {
+                module,
+                task,
+                turns,
+                interval_secs,
+            }) => {
+                crate::cli::play_commands::run(self, &module, task.as_deref(), turns, interval_secs)
+                    .await
+            },
+
             Some(Commands::Daemon) => self.handle_daemon().await,
 
             Some(Commands::Repl {

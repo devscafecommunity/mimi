@@ -175,6 +175,40 @@ Versions MiMi speaks: 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11
 - A module is started for each command, so it keeps no state between commands.
 - The Docker image has `mimi` only: no `modules/` folder and no Python.
 
+## Letting the model decide, turn after turn
+
+`mimi play <module>` has the model choose and run one tool every turn, instead of a
+person naming it each time:
+
+```console
+$ mimi play mindustry --task "Keep the core alive and growing" --turns 20
+Turn 1: build_candidates
+3 places to build mechanical-drill, closest to the core first: (18, 15), (12, 15), (16, 11)
+Turn 2: build
+Asked to build mechanical-drill at (18, 15); it takes a moment.
+...
+```
+
+- A module's `state` tool (when it has one) is read before each turn and given to the
+  model as context, and is not itself offered as a choice: asking the model whether to
+  look at the situation would be circular when the situation is already in hand.
+- `--turns N` (default 10) stops after N turns; `--turns 0` plays until stopped
+  (Ctrl+C). `--interval-secs` (default 2) is the pause between turns.
+- A turn that fails — the model answering something odd, the tool refusing — is
+  printed and the next turn is still tried; the command only fails outright before the
+  first turn, for a module that is not there or cannot be started.
+
+## Modules shipped with MiMi
+
+- `modules/example`: says a text back, adds two numbers. The one to copy to write a
+  module of your own.
+- `modules/mindustry`: reads a running [Mindustry](https://mindustrygame.github.io/)
+  game's state and talks in its chat, through the
+  [`mimi-gateway`](https://github.com/LyeZinho/mindustry-ia-inteface-mod) mod — the
+  game side has to be running separately, with that mod loaded. Its own
+  `modules/mindustry/README.md` has the setup. Reading and talking only: nothing here
+  builds, moves a unit, or decides anything yet.
+
 ## Tested with
 
 - The example module in Python and in Rust, the Rust one also started as a legacy server.

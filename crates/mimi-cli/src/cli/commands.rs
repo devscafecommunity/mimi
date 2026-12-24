@@ -196,6 +196,24 @@ pub enum Commands {
         subcommand: ModulesSubcommand,
     },
 
+    /// Decide and act in a module's tools, turn after turn
+    Play {
+        #[arg(value_name = "MODULE")]
+        module: String,
+
+        /// What to try to do, said to the model every turn
+        #[arg(long)]
+        task: Option<String>,
+
+        /// How many turns to play; 0 plays until stopped (Ctrl+C)
+        #[arg(long, default_value = "10")]
+        turns: u32,
+
+        /// Seconds to wait between turns
+        #[arg(long, default_value = "2")]
+        interval_secs: u64,
+    },
+
     /// Long-running daemon (Pandora flush + Odlaguna supervisor loop)
     Daemon,
 
