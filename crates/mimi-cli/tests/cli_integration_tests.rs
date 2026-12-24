@@ -15,23 +15,31 @@ struct MockOllama {
 impl MockOllama {
     /// Answers every `/api/chat` call with `reply`.
     fn start(reply: &str) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a free local port");
-        let url = format!("http://{}", listener.local_addr().expect("local address"));
-        let requests = Arc::new(Mutex::new(Vec::new()));
         let chat = serde_json::json!({
             "model": "mock-model",
             "message": { "role": "assistant", "content": reply },
             "done": true,
             "prompt_eval_count": 3,
             "eval_count": 4,
-        })
-        .to_string();
+        });
+        Self::serve("200 OK", chat.to_string())
+    }
+
+    /// Answers every `/api/chat` call with an HTTP error carrying `message`.
+    fn failing(status: &'static str, message: &str) -> Self {
+        Self::serve(status, serde_json::json!({ "error": message }).to_string())
+    }
+
+    fn serve(chat_status: &'static str, chat: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a free local port");
+        let url = format!("http://{}", listener.local_addr().expect("local address"));
+        let requests = Arc::new(Mutex::new(Vec::new()));
 
         let seen = Arc::clone(&requests);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 // A client that hangs up early shows up as a failed assertion in the test.
-                let _ = answer(stream, &chat, &seen);
+                let _ = answer(stream, chat_status, &chat, &seen);
             }
         });
 
@@ -44,8 +52,19 @@ impl MockOllama {
     }
 }
 
+/// A local address nothing listens on: reserved by binding it, then released.
+fn closed_port_url() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a free local port");
+    format!("http://{}", listener.local_addr().expect("local address"))
+}
+
 /// Reads one HTTP request, records it and replies with JSON.
-fn answer(mut stream: TcpStream, chat: &str, seen: &Mutex<Vec<String>>) -> std::io::Result<()> {
+fn answer(
+    mut stream: TcpStream,
+    chat_status: &str,
+    chat: &str,
+    seen: &Mutex<Vec<String>>,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
 
     let head: Vec<String> = reader
@@ -69,14 +88,14 @@ fn answer(mut stream: TcpStream, chat: &str, seen: &Mutex<Vec<String>>) -> std::
         String::from_utf8_lossy(&body)
     ));
 
-    let payload = if request_line.contains("/api/chat") {
-        chat
+    let (status, payload) = if request_line.contains("/api/chat") {
+        (chat_status, chat)
     } else {
-        r#"{"models":[]}"#
+        ("200 OK", r#"{"models":[]}"#)
     };
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n{payload}",
         payload.len()
     )
@@ -157,6 +176,53 @@ fn test_query_command() {
         chats[0].contains("test query") && chats[0].contains("mock-model"),
         "prompt and model should reach the backend: {}",
         chats[0]
+    );
+}
+
+/// `query` against one Ollama endpoint and nothing else to fall back on.
+fn query_only(endpoint: &str) -> Command {
+    let mut command = Command::cargo_bin("mimi").unwrap();
+    command
+        .args(["query", "test query"])
+        .env("MIMI_ADAPTER_TYPE", "ollama")
+        .env("MIMI_ADAPTER_ENDPOINT", endpoint)
+        .env("OLLAMA_MODEL", "mock-model")
+        .env("MIMI_ADAPTER_FALLBACK", "off");
+    command
+}
+
+#[test]
+fn test_query_fails_when_the_backend_is_down_instead_of_inventing_an_answer() {
+    let endpoint = closed_port_url();
+
+    query_only(&endpoint)
+        .assert()
+        .code(4)
+        .stdout(predicate::str::is_empty())
+        .stderr(
+            predicate::str::contains("E_NETWORK")
+                .and(predicate::str::contains(&endpoint))
+                .and(predicate::str::contains("ollama serve")),
+        );
+}
+
+#[test]
+fn test_query_says_which_model_to_pull_when_it_is_missing() {
+    let ollama = MockOllama::failing("404 Not Found", "model 'mock-model' not found");
+
+    query_only(&ollama.url)
+        .assert()
+        .code(6)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("ollama pull mock-model"));
+}
+
+#[test]
+fn test_query_reports_a_rejected_key_as_an_authentication_error() {
+    let ollama = MockOllama::failing("401 Unauthorized", "invalid api key");
+
+    query_only(&ollama.url).assert().code(5).stderr(
+        predicate::str::contains("E_AUTH").and(predicate::str::contains("invalid api key")),
     );
 }
 

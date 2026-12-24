@@ -1,4 +1,7 @@
-use crate::ai::{adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_config};
+use crate::ai::{
+    adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_chain,
+    resolve_adapter_config, AdapterError,
+};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -154,7 +157,7 @@ impl CommandHandler {
         }
 
         let file_config = ConfigLoader::load(self.global_opts.config.clone())?;
-        let adapter_config = resolve_adapter_config(&file_config).map_err(adapter_to_cli)?;
+        let adapters = resolve_adapter_chain(&file_config).map_err(adapter_to_cli)?;
 
         let task_id = Uuid::new_v4().to_string();
         let timeout_dur = Duration::from_secs(timeout_secs.max(1) as u64);
@@ -188,15 +191,11 @@ impl CommandHandler {
 
                 let system_context = context_bundle.as_ref().map(|b| b.prompt_block.clone());
 
-                let response = invoke_ai_with_fallback(
-                    &breakers.ai,
-                    &file_config,
-                    &adapter_config,
-                    task,
-                    system_context,
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                // Kept as an `AdapterError` so the exit code can tell failures apart.
+                let response =
+                    invoke_ai_with_fallback(&breakers.ai, &adapters, task, system_context)
+                        .await
+                        .map_err(anyhow::Error::new)?;
 
                 let _ = flush_with_retry(pandora.as_ref(), 2).await;
 
@@ -220,7 +219,10 @@ impl CommandHandler {
                 format!("task exceeded Odlaguna deadline ({}s)", timeout_secs),
             )),
             Err(mimi_core::OdlagunaDeadlineError::Operation(e)) => {
-                Err(CliError::ExecutionError(e.to_string()))
+                Err(match e.downcast::<AdapterError>() {
+                    Ok(adapter_error) => adapter_to_cli(adapter_error),
+                    Err(other) => CliError::ExecutionError(other.to_string()),
+                })
             },
         }
     }
@@ -235,7 +237,7 @@ impl CommandHandler {
         info!("Querying: {} (include_context={})", query, include_context);
 
         let file_config = ConfigLoader::load(self.global_opts.config.clone())?;
-        let adapter_config = resolve_adapter_config(&file_config).map_err(adapter_to_cli)?;
+        let adapters = resolve_adapter_chain(&file_config).map_err(adapter_to_cli)?;
 
         let breakers = circuit_breakers();
 
@@ -258,15 +260,9 @@ impl CommandHandler {
 
         let system_context = context_bundle.as_ref().map(|b| b.prompt_block.clone());
 
-        let response = invoke_ai_with_fallback(
-            &breakers.ai,
-            &file_config,
-            &adapter_config,
-            query,
-            system_context,
-        )
-        .await
-        .map_err(adapter_to_cli)?;
+        let response = invoke_ai_with_fallback(&breakers.ai, &adapters, query, system_context)
+            .await
+            .map_err(adapter_to_cli)?;
 
         if let Some(pandora) = pandora {
             let _ = flush_with_retry(&pandora, 2).await;

@@ -6,6 +6,34 @@ const ENDPOINT_VARS: &[&str] = &["MIMI_ADAPTER_ENDPOINT", "OLLAMA_ENDPOINT"];
 const REMOTE_TIMEOUT_MS: u64 = 60_000;
 const DEFAULT_MAX_RETRIES: u32 = 3;
 
+/// Set to one of [`FALLBACK_OFF`] to keep every prompt on the primary adapter.
+const FALLBACK_VAR: &str = "MIMI_ADAPTER_FALLBACK";
+const FALLBACK_OFF: &[&str] = &["off", "none", "false", "0"];
+
+/// Looks up the first of several variables that is set.
+type FirstSet<'a> = dyn Fn(&[&str]) -> Option<String> + 'a;
+
+/// The backends MiMi can talk to. Two adapters of the same kind are not a fallback
+/// for each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackendKind {
+    OllamaLocal,
+    OllamaCloud,
+    Gemini,
+}
+
+/// Builds a stand-in adapter, or `None` when it lacks what it needs.
+type Alternate = fn(&FirstSet, &AdapterFallbacks) -> Option<AdapterConfig>;
+
+/// Stand-ins tried in this order after the primary adapter. Each is built from its own
+/// credentials and defaults, never from the primary's, and is left out when it lacks
+/// what it needs.
+const ALTERNATES: &[(BackendKind, Alternate)] = &[
+    (BackendKind::OllamaLocal, local_ollama_alternate),
+    (BackendKind::OllamaCloud, ollama_cloud_alternate),
+    (BackendKind::Gemini, gemini_alternate),
+];
+
 /// Adapter configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AdapterConfig {
@@ -102,16 +130,63 @@ impl AdapterConfig {
         Self::resolve_with(fallbacks, |key| std::env::var(key).ok())
     }
 
+    /// The primary adapter followed by the other backends that can stand in for it.
+    pub fn resolve_chain(fallbacks: &AdapterFallbacks) -> AdapterResult<Vec<Self>> {
+        Self::resolve_chain_with(fallbacks, |key| std::env::var(key).ok())
+    }
+
+    /// [`Self::resolve_chain`] against an arbitrary variable source.
+    pub fn resolve_chain_with(
+        fallbacks: &AdapterFallbacks,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> AdapterResult<Vec<Self>> {
+        let primary = Self::resolve_with(fallbacks, &lookup)?;
+        let first = first_set(&lookup);
+
+        let fallback_is_off = first(&[FALLBACK_VAR]).is_some_and(|value| {
+            FALLBACK_OFF.contains(&value.trim().to_ascii_lowercase().as_str())
+        });
+        if fallback_is_off {
+            return Ok(vec![primary]);
+        }
+
+        let primary_kind = primary.backend_kind();
+        let alternates: Vec<Self> = ALTERNATES
+            .iter()
+            .filter(|(kind, _)| Some(*kind) != primary_kind)
+            .filter_map(|(_, build)| build(&first, fallbacks))
+            .collect();
+
+        Ok(std::iter::once(primary).chain(alternates).collect())
+    }
+
+    fn backend_kind(&self) -> Option<BackendKind> {
+        match self.adapter_type.as_str() {
+            "gemini" => Some(BackendKind::Gemini),
+            "ollama" => Some(
+                match OllamaMode::for_endpoint(self.endpoint.as_deref().unwrap_or_default()) {
+                    OllamaMode::Local => BackendKind::OllamaLocal,
+                    OllamaMode::Cloud => BackendKind::OllamaCloud,
+                },
+            ),
+            _ => None,
+        }
+    }
+
+    /// How error messages name this adapter: the endpoint tells two Ollama servers apart.
+    pub fn label(&self) -> String {
+        match (self.adapter_type.as_str(), self.endpoint.as_deref()) {
+            ("ollama", Some(endpoint)) => format!("ollama ({endpoint})"),
+            (adapter, _) => adapter.to_string(),
+        }
+    }
+
     /// [`Self::resolve`] against an arbitrary variable source.
     pub fn resolve_with(
         fallbacks: &AdapterFallbacks,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> AdapterResult<Self> {
-        // A blank value (`OLLAMA_API_KEY=` in a `.env` file) counts as unset.
-        let first = |keys: &[&str]| {
-            keys.iter()
-                .find_map(|key| lookup(key).filter(|value| !value.trim().is_empty()))
-        };
+        let first = first_set(&lookup);
 
         let adapter_type =
             first(&["MIMI_ADAPTER_TYPE"]).unwrap_or_else(|| fallbacks.adapter_type.clone());
@@ -136,6 +211,49 @@ impl AdapterConfig {
 
         config.validate()?;
         Ok(config)
+    }
+}
+
+/// The first of `keys` with a value. A blank one (`OLLAMA_API_KEY=` in a `.env` file)
+/// counts as unset.
+fn first_set<'a>(
+    lookup: &'a impl Fn(&str) -> Option<String>,
+) -> impl Fn(&[&str]) -> Option<String> + 'a {
+    move |keys| {
+        keys.iter()
+            .find_map(|key| lookup(key).filter(|value| !value.trim().is_empty()))
+    }
+}
+
+/// A local server needs no credentials, so it can always be tried.
+fn local_ollama_alternate(_: &FirstSet, _: &AdapterFallbacks) -> Option<AdapterConfig> {
+    Some(ollama_alternate(OllamaMode::Local, None))
+}
+
+fn ollama_cloud_alternate(first: &FirstSet, _: &AdapterFallbacks) -> Option<AdapterConfig> {
+    first(&["OLLAMA_API_KEY"]).map(|key| ollama_alternate(OllamaMode::Cloud, Some(key)))
+}
+
+fn gemini_alternate(first: &FirstSet, fallbacks: &AdapterFallbacks) -> Option<AdapterConfig> {
+    first(&["GEMINI_API_KEY"]).map(|key| AdapterConfig {
+        adapter_type: "gemini".to_string(),
+        api_key: Some(key),
+        endpoint: None,
+        timeout_ms: REMOTE_TIMEOUT_MS,
+        max_retries: DEFAULT_MAX_RETRIES,
+        model: fallbacks.gemini_model.clone(),
+    })
+}
+
+fn ollama_alternate(mode: OllamaMode, api_key: Option<String>) -> AdapterConfig {
+    let profile = mode.profile();
+    AdapterConfig {
+        adapter_type: "ollama".to_string(),
+        api_key,
+        endpoint: Some(profile.endpoint.to_string()),
+        timeout_ms: profile.timeout_ms,
+        max_retries: DEFAULT_MAX_RETRIES,
+        model: profile.model.to_string(),
     }
 }
 
@@ -311,5 +429,138 @@ mod tests {
 
         assert_eq!(config.adapter_type, "gemini");
         assert_eq!(config.model, "gemini-2.0-flash");
+    }
+
+    type Vars<'a> = &'a [(&'a str, &'a str)];
+
+    fn chain(vars: Vars) -> Vec<AdapterConfig> {
+        AdapterConfig::resolve_chain_with(&AdapterFallbacks::default(), |key| {
+            vars.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.to_string())
+        })
+        .unwrap()
+    }
+
+    fn kinds(chain: &[AdapterConfig]) -> Vec<BackendKind> {
+        chain
+            .iter()
+            .map(|config| config.backend_kind().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn test_chain_without_credentials_is_the_local_model_alone() {
+        assert_eq!(kinds(&chain(&[])), [BackendKind::OllamaLocal]);
+    }
+
+    #[test]
+    fn test_chain_adds_each_backend_that_has_its_own_credentials() {
+        let cases: [(Vars, &[BackendKind]); 4] = [
+            (
+                &[
+                    ("OLLAMA_ENDPOINT", "http://localhost:11434"),
+                    ("OLLAMA_API_KEY", "k"),
+                ],
+                &[BackendKind::OllamaLocal, BackendKind::OllamaCloud],
+            ),
+            (
+                &[("GEMINI_API_KEY", "g")],
+                &[BackendKind::OllamaLocal, BackendKind::Gemini],
+            ),
+            (
+                &[("OLLAMA_API_KEY", "k"), ("GEMINI_API_KEY", "g")],
+                &[
+                    BackendKind::OllamaCloud,
+                    BackendKind::OllamaLocal,
+                    BackendKind::Gemini,
+                ],
+            ),
+            (
+                &[("MIMI_ADAPTER_TYPE", "gemini"), ("GEMINI_API_KEY", "g")],
+                &[BackendKind::Gemini, BackendKind::OllamaLocal],
+            ),
+        ];
+
+        for (vars, expected) in cases {
+            assert_eq!(kinds(&chain(vars)), expected, "variables: {vars:?}");
+        }
+    }
+
+    #[test]
+    fn test_chain_stand_ins_use_their_own_settings_not_the_primary_ones() {
+        let chain = chain(&[
+            ("OLLAMA_ENDPOINT", "http://gpu-box:11434"),
+            ("OLLAMA_MODEL", "custom-local-model"),
+            ("MIMI_ADAPTER_TIMEOUT", "1234"),
+            ("OLLAMA_API_KEY", "ollama-key"),
+            ("GEMINI_API_KEY", "gemini-key"),
+        ]);
+        let [primary, cloud, gemini] = chain.as_slice() else {
+            panic!("expected three adapters, got {chain:?}");
+        };
+        let cloud_profile = OllamaMode::Cloud.profile();
+
+        assert_eq!(primary.model, "custom-local-model");
+        assert_eq!(primary.endpoint.as_deref(), Some("http://gpu-box:11434"));
+
+        assert_eq!(cloud.endpoint.as_deref(), Some(cloud_profile.endpoint));
+        assert_eq!(cloud.model, cloud_profile.model);
+        assert_eq!(cloud.timeout_ms, cloud_profile.timeout_ms);
+        assert_eq!(cloud.api_key.as_deref(), Some("ollama-key"));
+
+        assert_eq!(gemini.api_key.as_deref(), Some("gemini-key"));
+        assert_eq!(gemini.model, AdapterFallbacks::default().gemini_model);
+        assert_eq!(gemini.endpoint, None);
+    }
+
+    #[test]
+    fn test_chain_members_are_all_valid_configurations() {
+        let chain = chain(&[("OLLAMA_API_KEY", "k"), ("GEMINI_API_KEY", "g")]);
+
+        for config in &chain {
+            config.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn test_chain_ignores_blank_credentials() {
+        let chain = chain(&[
+            ("OLLAMA_ENDPOINT", "http://localhost:11434"),
+            ("OLLAMA_API_KEY", "  "),
+            ("GEMINI_API_KEY", ""),
+        ]);
+
+        assert_eq!(kinds(&chain), [BackendKind::OllamaLocal]);
+    }
+
+    #[test]
+    fn test_fallback_can_be_switched_off() {
+        for off in ["off", "OFF", "none", "false", "0"] {
+            let chain = chain(&[
+                ("OLLAMA_API_KEY", "k"),
+                ("GEMINI_API_KEY", "g"),
+                ("MIMI_ADAPTER_FALLBACK", off),
+            ]);
+            assert_eq!(kinds(&chain), [BackendKind::OllamaCloud], "value: {off}");
+        }
+
+        let on = chain(&[("GEMINI_API_KEY", "g"), ("MIMI_ADAPTER_FALLBACK", "auto")]);
+        assert_eq!(kinds(&on), [BackendKind::OllamaLocal, BackendKind::Gemini]);
+    }
+
+    #[test]
+    fn test_labels_tell_two_ollama_servers_apart() {
+        let chain = chain(&[("OLLAMA_API_KEY", "k"), ("GEMINI_API_KEY", "g")]);
+        let labels: Vec<String> = chain.iter().map(AdapterConfig::label).collect();
+
+        assert_eq!(
+            labels,
+            [
+                "ollama (https://ollama.com)",
+                "ollama (http://localhost:11434)",
+                "gemini"
+            ]
+        );
     }
 }

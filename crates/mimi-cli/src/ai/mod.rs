@@ -33,6 +33,7 @@ pub use performance_tracker::PerformanceTracker;
 pub use priority_config::AdapterPriority;
 pub use registry::AdapterRegistry;
 pub use runtime::{
-    adapter_to_cli, invoke_prompt, invoke_prompt_with_context, resolve_adapter_config,
+    adapter_to_cli, invoke_prompt, invoke_prompt_with_context, resolve_adapter_chain,
+    resolve_adapter_config,
 };
 // `invoke_prompt` kept exported for debug adapter test and legacy callers.

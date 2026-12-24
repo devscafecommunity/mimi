@@ -69,7 +69,7 @@ impl CliError {
                 msg
             ),
             CliError::NetworkError(msg) => format!(
-                "ERROR [E_NETWORK]: {}\n  hint: Ensure Zenoh bus is running",
+                "ERROR [E_NETWORK]: {}\n  hint: Check that the service named above is running and reachable",
                 msg
             ),
             CliError::AuthError(msg) => format!("ERROR [E_AUTH]: {}", msg),

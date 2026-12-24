@@ -30,6 +30,18 @@ pub enum AdapterError {
     #[error("all adapters failed: {0}")]
     AllAdaptersFailed(String),
 
+    #[error("authentication failed: {0}")]
+    AuthenticationFailed(String),
+
+    #[error("model '{model}' is not available: {hint}")]
+    ModelNotFound { model: String, hint: String },
+
+    #[error("{adapter} does not support {feature}")]
+    Unsupported {
+        adapter: String,
+        feature: &'static str,
+    },
+
     #[error("json parsing error: {0}")]
     JsonError(#[from] serde_json::Error),
 

@@ -101,6 +101,15 @@ impl OllamaMode {
             Self::Cloud => "list available models at https://ollama.com/api/tags".to_string(),
         }
     }
+
+    fn unreachable_hint(self) -> &'static str {
+        match self {
+            Self::Local => {
+                "start it with `ollama serve`, or point OLLAMA_ENDPOINT at a running server"
+            },
+            Self::Cloud => "check the network connection",
+        }
+    }
 }
 
 impl ThinkMode {
@@ -181,8 +190,16 @@ pub enum OllamaClientError {
     #[error("Timeout after {0}ms")]
     Timeout(u64),
 
-    #[error("Rate limited, retry after {0}ms")]
+    /// Seconds, as sent in the `Retry-After` header.
+    #[error("Rate limited, retry after {0}s")]
     RateLimited(u64),
+
+    #[error("cannot reach Ollama at {endpoint} ({cause}): {hint}")]
+    Unreachable {
+        endpoint: String,
+        cause: String,
+        hint: &'static str,
+    },
 
     #[error("Invalid request: {0}")]
     InvalidRequest(String),
@@ -269,13 +286,11 @@ impl OllamaClient {
             }
         }
 
-        let response = req_builder.json(&body).send().await.map_err(|e| {
-            if e.is_timeout() {
-                OllamaClientError::Timeout(self.timeout.as_millis() as u64)
-            } else {
-                OllamaClientError::RequestFailed(e.to_string())
-            }
-        })?;
+        let response = req_builder
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| self.transport_error(e))?;
 
         if response.status().as_u16() != 200 {
             return Err(self.error_for(response, &request.model).await);
@@ -289,6 +304,21 @@ impl OllamaClient {
         self.parse_response(&json, &request.model)
     }
 
+    /// Map a request that never got an HTTP answer to a client error.
+    fn transport_error(&self, err: reqwest::Error) -> OllamaClientError {
+        if err.is_timeout() {
+            return OllamaClientError::Timeout(self.timeout.as_millis() as u64);
+        }
+        if err.is_connect() {
+            return OllamaClientError::Unreachable {
+                endpoint: self.endpoint.clone(),
+                cause: root_cause(&err),
+                hint: OllamaMode::for_endpoint(&self.endpoint).unreachable_hint(),
+            };
+        }
+        OllamaClientError::RequestFailed(root_cause(&err))
+    }
+
     /// Map a non-200 chat response to a client error.
     async fn error_for(&self, response: Response, model: &str) -> OllamaClientError {
         let status = response.status().as_u16();
@@ -299,7 +329,7 @@ impl OllamaClient {
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(1000);
+                .unwrap_or(1);
             return OllamaClientError::RateLimited(retry_after);
         }
 
@@ -367,7 +397,7 @@ impl OllamaClient {
         let response = req_builder
             .send()
             .await
-            .map_err(|e| OllamaClientError::RequestFailed(e.to_string()))?;
+            .map_err(|e| self.transport_error(e))?;
 
         match response.status().as_u16() {
             200 => Ok(()),
@@ -380,6 +410,15 @@ impl OllamaClient {
             ))),
         }
     }
+}
+
+/// The innermost error: reqwest's own message stops at "error sending request".
+fn root_cause(err: &dyn std::error::Error) -> String {
+    let mut cause = err;
+    while let Some(next) = cause.source() {
+        cause = next;
+    }
+    cause.to_string()
 }
 
 /// Build the `/api/chat` payload. Sampling settings go under `options`: Ollama
@@ -667,5 +706,44 @@ mod tests {
         assert!(OllamaMode::Cloud
             .missing_model_hint("gemma4:31b")
             .contains("ollama.com/api/tags"));
+    }
+
+    /// A local port nothing listens on: reserved by binding it, then released.
+    fn closed_port_endpoint() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[tokio::test]
+    async fn test_a_server_that_is_not_running_is_reported_as_unreachable() {
+        let endpoint = closed_port_endpoint();
+        let client = OllamaClient::new_local(endpoint.clone(), 5000).unwrap();
+
+        for error in [
+            client.invoke(request(None)).await.unwrap_err(),
+            client.health_check().await.unwrap_err(),
+        ] {
+            let OllamaClientError::Unreachable {
+                endpoint: reported,
+                hint,
+                ..
+            } = &error
+            else {
+                panic!("expected Unreachable, got {error:?}");
+            };
+            assert_eq!(reported, &endpoint);
+            assert!(hint.contains("ollama serve"));
+            assert!(error.to_string().contains(&endpoint));
+        }
+    }
+
+    #[test]
+    fn test_unreachable_hint_matches_where_the_server_runs() {
+        assert!(OllamaMode::Local
+            .unreachable_hint()
+            .contains("ollama serve"));
+        assert!(!OllamaMode::Cloud
+            .unreachable_hint()
+            .contains("ollama serve"));
     }
 }

@@ -2,7 +2,9 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-use super::ollama_client::{OllamaClient, OllamaMode, OllamaRequest, OllamaRuntimeOptions};
+use super::ollama_client::{
+    OllamaClient, OllamaClientError, OllamaMode, OllamaRequest, OllamaRuntimeOptions,
+};
 use super::{
     AdapterCapabilities, AdapterConfig, AdapterError, AdapterInitParams, AdapterResult, AiAdapter,
     AiRequest, AiResponse,
@@ -45,6 +47,29 @@ impl OllamaAdapter {
 
         *client_lock = Some(client.clone());
         Ok(client)
+    }
+}
+
+/// Keeps the kind of failure, so callers can tell a server that is down from a missing
+/// model or a rejected key.
+impl From<OllamaClientError> for AdapterError {
+    fn from(err: OllamaClientError) -> Self {
+        match err {
+            OllamaClientError::Timeout(ms) => AdapterError::Timeout(ms),
+            OllamaClientError::RateLimited(secs) => AdapterError::RateLimited(secs),
+            OllamaClientError::AuthenticationFailed(msg) => AdapterError::AuthenticationFailed(msg),
+            OllamaClientError::ModelNotFound { model, hint } => {
+                AdapterError::ModelNotFound { model, hint }
+            },
+            OllamaClientError::InvalidRequest(msg) => AdapterError::InvalidRequest(msg),
+            unreachable @ (OllamaClientError::Unreachable { .. }
+            | OllamaClientError::RequestFailed(_)) => {
+                AdapterError::NetworkError(unreachable.to_string())
+            },
+            answer @ (OllamaClientError::ApiError(_) | OllamaClientError::ParseError(_)) => {
+                AdapterError::ApiError(answer.to_string())
+            },
+        }
     }
 }
 
@@ -107,10 +132,7 @@ impl AiAdapter for OllamaAdapter {
             system_context: request.system_context,
         };
 
-        let response = client
-            .invoke(ollama_request)
-            .await
-            .map_err(|e| AdapterError::ApiError(format!("Ollama API error: {}", e)))?;
+        let response = client.invoke(ollama_request).await?;
 
         Ok(AiResponse {
             content: response.text,
@@ -136,10 +158,7 @@ impl AiAdapter for OllamaAdapter {
 
     async fn health_check(&self) -> AdapterResult<()> {
         let client = self.get_or_create_client().await?;
-        client
-            .health_check()
-            .await
-            .map_err(|e| AdapterError::ApiError(format!("Health check failed: {}", e)))
+        Ok(client.health_check().await?)
     }
 
     async fn cleanup(&self) -> AdapterResult<()> {
@@ -217,5 +236,38 @@ mod tests {
         let config = create_test_config_local();
         let adapter = OllamaAdapter::new(config);
         assert_eq!(adapter.adapter_name(), "ollama");
+    }
+
+    #[test]
+    fn test_client_errors_keep_their_kind() {
+        let timeout: AdapterError = OllamaClientError::Timeout(300_000).into();
+        assert!(matches!(timeout, AdapterError::Timeout(300_000)));
+
+        let limited: AdapterError = OllamaClientError::RateLimited(30).into();
+        assert!(matches!(limited, AdapterError::RateLimited(30)));
+
+        let rejected: AdapterError =
+            OllamaClientError::AuthenticationFailed("bad key".to_string()).into();
+        assert!(matches!(rejected, AdapterError::AuthenticationFailed(msg) if msg == "bad key"));
+
+        let missing: AdapterError = OllamaClientError::ModelNotFound {
+            model: "m".to_string(),
+            hint: "run `ollama pull m`".to_string(),
+        }
+        .into();
+        assert!(matches!(missing, AdapterError::ModelNotFound { model, .. } if model == "m"));
+
+        let unreachable: AdapterError = OllamaClientError::Unreachable {
+            endpoint: "http://localhost:11434".to_string(),
+            cause: "Connection refused".to_string(),
+            hint: "start it",
+        }
+        .into();
+        assert!(unreachable.is_retryable());
+        assert!(unreachable.to_string().contains("http://localhost:11434"));
+
+        let garbled: AdapterError = OllamaClientError::ParseError("no content".to_string()).into();
+        assert!(matches!(garbled, AdapterError::ApiError(_)));
+        assert!(!garbled.is_retryable());
     }
 }
