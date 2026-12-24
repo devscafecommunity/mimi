@@ -181,6 +181,27 @@ fn test_a_cloud_key_in_the_environment_is_not_sent_to_another_server() {
 }
 
 #[test]
+fn test_a_local_model_is_asked_with_the_tuned_temperature() {
+    let ollama = MockOllama::start("pong from the mock model");
+
+    query_only(&ollama.url).assert().success();
+
+    assert_eq!(ollama.chats()[0]["options"]["temperature"], 0.4);
+}
+
+#[test]
+fn test_the_temperature_in_the_environment_reaches_the_model_server() {
+    let ollama = MockOllama::start("pong from the mock model");
+
+    query_only(&ollama.url)
+        .env("OLLAMA_TEMPERATURE", "0.9")
+        .assert()
+        .success();
+
+    assert_eq!(ollama.chats()[0]["options"]["temperature"], 0.9);
+}
+
+#[test]
 fn test_query_stream_and_no_stream_cannot_be_combined() {
     Command::cargo_bin("mimi")
         .unwrap()

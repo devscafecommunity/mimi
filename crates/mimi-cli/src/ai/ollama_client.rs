@@ -43,7 +43,7 @@ pub enum ThinkMode {
 }
 
 /// Defaults that differ between a self-hosted GPU and Ollama Cloud.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OllamaProfile {
     pub endpoint: &'static str,
     pub model: &'static str,
@@ -51,6 +51,8 @@ pub struct OllamaProfile {
     /// Context window requested per call; `None` leaves it to the server.
     pub num_ctx: Option<u32>,
     pub think: ThinkMode,
+    /// Sampling temperature per call; `None` leaves the model its own.
+    pub temperature: Option<f64>,
     /// Model behind [`OllamaClient::embed`]; `None` when the profile has no default.
     pub embedding_model: Option<&'static str>,
 }
@@ -65,6 +67,10 @@ static LOCAL_PROFILE: OllamaProfile = OllamaProfile {
     num_ctx: Some(8192),
     // Thinking turns a sub-second answer into tens of seconds on a small GPU.
     think: ThinkMode::Off,
+    // The model ships with temperature 1. There its answers to one test prompt went
+    // astray about one time in ten (a refusal, a guessing game, nonsense) and no longer
+    // did at 0.4, where answers to an open request still differ from run to run.
+    temperature: Some(0.4),
     // Multilingual, 768 dimensions, and small enough to stay on the GPU next to the
     // chat model. It reads at most 2048 tokens per text.
     embedding_model: Some("embeddinggemma:300m-qat-q8_0"),
@@ -76,6 +82,7 @@ static CLOUD_PROFILE: OllamaProfile = OllamaProfile {
     timeout_ms: 60_000,
     num_ctx: None,
     think: ThinkMode::ModelDefault,
+    temperature: None,
     embedding_model: None,
 };
 
@@ -147,11 +154,16 @@ impl ThinkMode {
 }
 
 /// Tuning sent with every chat request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OllamaRuntimeOptions {
     pub num_ctx: Option<u32>,
     pub think: ThinkMode,
+    /// Used when the request does not ask for a temperature of its own.
+    pub temperature: Option<f64>,
 }
+
+/// Temperatures Ollama samples with. A value outside is a typo, not a setting.
+const TEMPERATURES: std::ops::RangeInclusive<f64> = 0.0..=2.0;
 
 impl OllamaRuntimeOptions {
     pub fn for_mode(mode: OllamaMode) -> Self {
@@ -159,10 +171,12 @@ impl OllamaRuntimeOptions {
         Self {
             num_ctx: profile.num_ctx,
             think: profile.think,
+            temperature: profile.temperature,
         }
     }
 
-    /// Profile defaults for `mode`, overridden by `OLLAMA_NUM_CTX` / `OLLAMA_THINK`.
+    /// Profile defaults for `mode`, overridden by `OLLAMA_NUM_CTX`, `OLLAMA_THINK` and
+    /// `OLLAMA_TEMPERATURE`.
     pub fn from_env(mode: OllamaMode) -> Self {
         Self::from_lookup(mode, |key| std::env::var(key).ok())
     }
@@ -176,6 +190,10 @@ impl OllamaRuntimeOptions {
             think: lookup("OLLAMA_THINK")
                 .and_then(|raw| ThinkMode::parse(&raw))
                 .unwrap_or(defaults.think),
+            temperature: lookup("OLLAMA_TEMPERATURE")
+                .and_then(|raw| raw.trim().parse().ok())
+                .filter(|temperature| TEMPERATURES.contains(temperature))
+                .or(defaults.temperature),
         }
     }
 }
@@ -653,7 +671,14 @@ fn chat_body(request: &OllamaRequest, tuning: &OllamaRuntimeOptions) -> Value {
         .collect();
 
     let options: Map<String, Value> = [
-        ("temperature", request.temperature.map(Value::from)),
+        (
+            "temperature",
+            request
+                .temperature
+                .map(f64::from)
+                .or(tuning.temperature)
+                .map(Value::from),
+        ),
         ("num_predict", request.max_tokens.map(Value::from)),
         ("num_ctx", tuning.num_ctx.map(Value::from)),
     ]
@@ -820,6 +845,7 @@ mod tests {
         let tuning = OllamaRuntimeOptions {
             num_ctx: Some(8192),
             think: ThinkMode::Off,
+            temperature: Some(0.4),
         };
         let mut req = request(None);
         req.temperature = Some(0.5);
@@ -827,7 +853,11 @@ mod tests {
 
         let body = chat_body(&req, &tuning);
 
-        assert_eq!(body["options"]["temperature"], json!(0.5));
+        assert_eq!(
+            body["options"]["temperature"],
+            json!(0.5),
+            "what the request asks for wins over the tuning"
+        );
         assert_eq!(body["options"]["num_predict"], json!(256));
         assert_eq!(body["options"]["num_ctx"], json!(8192));
         assert_eq!(body["think"], json!(false));
@@ -840,6 +870,7 @@ mod tests {
         let tuning = OllamaRuntimeOptions {
             num_ctx: None,
             think: ThinkMode::ModelDefault,
+            temperature: None,
         };
 
         let body = chat_body(&request(None), &tuning);
@@ -914,10 +945,57 @@ mod tests {
         let local = OllamaRuntimeOptions::from_lookup(OllamaMode::Local, lookup(&[]));
         assert_eq!(local.num_ctx, Some(8192));
         assert_eq!(local.think, ThinkMode::Off);
+        assert_eq!(local.temperature, Some(0.4));
 
         let cloud = OllamaRuntimeOptions::from_lookup(OllamaMode::Cloud, lookup(&[]));
         assert_eq!(cloud.num_ctx, None);
         assert_eq!(cloud.think, ThinkMode::ModelDefault);
+        assert_eq!(
+            cloud.temperature, None,
+            "a cloud model keeps its own temperature"
+        );
+    }
+
+    #[test]
+    fn test_the_tuned_temperature_is_sent_when_the_request_names_none() {
+        let local = OllamaRuntimeOptions::for_mode(OllamaMode::Local);
+        let cloud = OllamaRuntimeOptions::for_mode(OllamaMode::Cloud);
+
+        assert_eq!(
+            chat_body(&request(None), &local)["options"]["temperature"],
+            json!(0.4)
+        );
+        assert!(chat_body(&request(None), &cloud)
+            .pointer("/options/temperature")
+            .is_none());
+    }
+
+    #[test]
+    fn test_temperature_comes_from_the_environment_when_it_is_one() {
+        let cases = [
+            ("1", Some(1.0)),
+            (" 0.7 ", Some(0.7)),
+            ("0", Some(0.0)),
+            ("2", Some(2.0)),
+            // Not temperatures: the profile's value stays.
+            ("warm", Some(0.4)),
+            ("-0.5", Some(0.4)),
+            ("7", Some(0.4)),
+            ("NaN", Some(0.4)),
+            ("", Some(0.4)),
+        ];
+
+        for (raw, expected) in cases {
+            let vars = [("OLLAMA_TEMPERATURE", raw)];
+            let options = OllamaRuntimeOptions::from_lookup(OllamaMode::Local, lookup(&vars));
+            assert_eq!(options.temperature, expected, "OLLAMA_TEMPERATURE={raw:?}");
+        }
+
+        let cloud = OllamaRuntimeOptions::from_lookup(
+            OllamaMode::Cloud,
+            lookup(&[("OLLAMA_TEMPERATURE", "0.2")]),
+        );
+        assert_eq!(cloud.temperature, Some(0.2));
     }
 
     #[test]
