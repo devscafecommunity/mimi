@@ -1,5 +1,5 @@
 use super::error::{AdapterError, AdapterResult};
-use super::ollama_client::OllamaMode;
+use super::ollama_client::{OllamaMode, OllamaRuntimeOptions};
 use serde::{Deserialize, Serialize};
 
 const ENDPOINT_VARS: &[&str] = &["MIMI_ADAPTER_ENDPOINT", "OLLAMA_ENDPOINT"];
@@ -12,6 +12,9 @@ const FALLBACK_OFF: &[&str] = &["off", "none", "false", "0"];
 
 /// Looks up the first of several variables that is set.
 type FirstSet<'a> = dyn Fn(&[&str]) -> Option<String> + 'a;
+
+/// Context assumed for a backend that does not say how much it reads.
+const DEFAULT_CONTEXT_TOKENS: u32 = 8192;
 
 /// The backends MiMi can talk to. Two adapters of the same kind are not a fallback
 /// for each other.
@@ -171,6 +174,23 @@ impl AdapterConfig {
             ),
             _ => None,
         }
+    }
+
+    /// Tokens the model reads at once, as far as MiMi knows: the context it asks an
+    /// Ollama server for (`OLLAMA_NUM_CTX`), and a cautious figure for a backend that
+    /// sizes the context itself.
+    pub fn context_window(&self) -> u32 {
+        self.context_window_with(|key| std::env::var(key).ok())
+    }
+
+    /// [`Self::context_window`] against an arbitrary variable source.
+    pub fn context_window_with(&self, lookup: impl Fn(&str) -> Option<String>) -> u32 {
+        let ollama = (self.adapter_type == "ollama")
+            .then(|| OllamaMode::for_endpoint(self.endpoint.as_deref().unwrap_or_default()));
+
+        ollama
+            .and_then(|mode| OllamaRuntimeOptions::from_lookup(mode, lookup).num_ctx)
+            .unwrap_or(DEFAULT_CONTEXT_TOKENS)
     }
 
     /// How error messages name this adapter: the endpoint tells two Ollama servers apart.
@@ -562,5 +582,37 @@ mod tests {
                 "gemini"
             ]
         );
+    }
+
+    #[test]
+    fn test_context_window_is_what_ollama_is_asked_for_and_a_default_elsewhere() {
+        let cases: [(Vars, u32); 5] = [
+            (&[], 8192),
+            (&[("OLLAMA_NUM_CTX", "4096")], 4096),
+            (&[("OLLAMA_API_KEY", "k")], DEFAULT_CONTEXT_TOKENS),
+            (
+                &[("OLLAMA_API_KEY", "k"), ("OLLAMA_NUM_CTX", "16384")],
+                16384,
+            ),
+            (
+                &[
+                    ("MIMI_ADAPTER_TYPE", "gemini"),
+                    ("GEMINI_API_KEY", "g"),
+                    ("OLLAMA_NUM_CTX", "4096"),
+                ],
+                DEFAULT_CONTEXT_TOKENS,
+            ),
+        ];
+
+        for (vars, expected) in cases {
+            let primary = chain(vars).remove(0);
+            let window = primary.context_window_with(|key| {
+                vars.iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| value.to_string())
+            });
+
+            assert_eq!(window, expected, "variables: {vars:?}");
+        }
     }
 }

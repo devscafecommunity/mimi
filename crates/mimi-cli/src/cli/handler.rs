@@ -1,6 +1,7 @@
 use crate::ai::{
     adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_chain,
-    resolve_adapter_config, stream_ai_with_fallback, AdapterError, AdapterResult, AiRequest,
+    resolve_adapter_config, stream_ai_with_fallback, AdapterConfig, AdapterError, AdapterFactory,
+    AdapterResult, AiRequest, AiResponse,
 };
 use std::io::{IsTerminal, Write};
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use std::time::Duration;
 use crate::cli::error::{CliError, CliResult, EXIT_SUCCESS};
 use crate::cli::{Commands, Formatter, GlobalOpts, OutputFormat, Priority};
 use crate::config::ConfigLoader;
+use crate::repl::ReplConfig;
 use mimi_core::{
     circuit_breakers, connect_zenoh_if_requested, flush_with_retry, intervention_context,
     odlaguna_deadline, pandora_context_with_fallback, run_daemon, run_isolated_skill_supervised,
@@ -188,7 +190,23 @@ impl CommandHandler {
 
             Some(Commands::Daemon) => self.handle_daemon().await,
 
-            Some(Commands::Repl { .. }) => self.handle_repl().await,
+            Some(Commands::Repl {
+                history_file,
+                max_history,
+                no_history,
+                startup_script,
+                no_completion,
+                ..
+            }) => {
+                let config = ReplConfig {
+                    history_file: history_file.unwrap_or_else(ReplConfig::default_history_file),
+                    max_history,
+                    no_history,
+                    startup_script,
+                    completion: !no_completion,
+                };
+                crate::repl::run(self, config).await
+            },
 
             Some(Commands::Version { json, short, .. }) => self.handle_version(json, short).await,
 
@@ -224,8 +242,7 @@ impl CommandHandler {
             return Ok(EXIT_SUCCESS);
         }
 
-        let file_config = ConfigLoader::load(self.global_opts.config.clone())?;
-        let adapters = resolve_adapter_chain(&file_config).map_err(adapter_to_cli)?;
+        let adapters = self.adapter_chain()?;
 
         let task_id = Uuid::new_v4().to_string();
         let timeout_dur = Duration::from_secs(timeout_secs.max(1) as u64);
@@ -308,9 +325,7 @@ impl CommandHandler {
     ) -> CliResult<i32> {
         info!("Querying: {} (include_context={})", query, include_context);
 
-        let file_config = ConfigLoader::load(self.global_opts.config.clone())?;
-        let adapters = resolve_adapter_chain(&file_config).map_err(adapter_to_cli)?;
-
+        let adapters = self.adapter_chain()?;
         let breakers = circuit_breakers();
 
         let (context_bundle, pandora) = if include_context {
@@ -334,38 +349,80 @@ impl CommandHandler {
             system_context: context_bundle.as_ref().map(|b| b.prompt_block.clone()),
             ..AiRequest::new(query)
         };
+        let live = streaming.streams(self.global_opts.output, std::io::stdout().is_terminal());
+        self.answer(&adapters, request, live, context_bundle.as_ref())
+            .await?;
 
-        let mut live = streaming
-            .streams(self.global_opts.output, std::io::stdout().is_terminal())
-            .then(LiveAnswer::default);
+        if let Some(pandora) = pandora {
+            let _ = flush_with_retry(&pandora, 2).await;
+        }
+        Ok(EXIT_SUCCESS)
+    }
+
+    /// The adapters to ask, in order, as the configuration and the environment say now.
+    pub(crate) fn adapter_chain(&self) -> CliResult<Vec<AdapterConfig>> {
+        let file_config = ConfigLoader::load(self.global_opts.config.clone())?;
+        resolve_adapter_chain(&file_config).map_err(adapter_to_cli)
+    }
+
+    /// Whether the service behind `adapter` answers at all.
+    pub(crate) async fn adapter_health(adapter: &AdapterConfig) -> AdapterResult<()> {
+        let shared = AdapterFactory::create(adapter).await?;
+        let guard = shared.lock().await;
+        guard.health_check().await
+    }
+
+    pub(crate) fn formatter(&self) -> &Formatter {
+        &self.formatter
+    }
+
+    /// One turn of a conversation: the answer is printed while it is written, unless
+    /// the output format is a document.
+    pub(crate) async fn converse(
+        &self,
+        adapters: &[AdapterConfig],
+        request: AiRequest,
+    ) -> CliResult<AiResponse> {
+        let live = StreamChoice::Always.streams(self.global_opts.output, true);
+        self.answer(adapters, request, live, None).await
+    }
+
+    /// Asks the adapters and prints the answer: piece by piece when `live`, whole and
+    /// in the output format otherwise.
+    async fn answer(
+        &self,
+        adapters: &[AdapterConfig],
+        request: AiRequest,
+        live: bool,
+        context: Option<&mimi_core::ContextBundle>,
+    ) -> CliResult<AiResponse> {
+        let breakers = circuit_breakers();
+
+        let mut live = live.then(LiveAnswer::default);
         let outcome = match live.as_mut() {
             Some(live) => {
                 let mut on_text = |text: &str| live.write(text);
-                stream_ai_with_fallback(&breakers.ai, &adapters, request, &mut on_text).await
+                stream_ai_with_fallback(&breakers.ai, adapters, request, &mut on_text).await
             },
-            None => invoke_ai_with_fallback(&breakers.ai, &adapters, request).await,
+            None => invoke_ai_with_fallback(&breakers.ai, adapters, request).await,
         };
         if let Some(live) = &live {
             live.finish();
         }
         let response = outcome.map_err(adapter_to_cli)?;
 
-        if let Some(pandora) = pandora {
-            let _ = flush_with_retry(&pandora, 2).await;
-        }
+        breakers.check_alerts();
 
-        circuit_breakers().check_alerts();
-
-        // A streamed answer is already on the screen.
+        // A live answer is already on the screen.
         if live.is_none() {
-            self.print_adapter_response(&response, context_bundle.as_ref())?;
+            self.print_adapter_response(&response, context)?;
         }
-        Ok(EXIT_SUCCESS)
+        Ok(response)
     }
 
     fn print_adapter_response(
         &self,
-        response: &crate::ai::adapter::AiResponse,
+        response: &AiResponse,
         context: Option<&mimi_core::ContextBundle>,
     ) -> CliResult<()> {
         match self.global_opts.output {
@@ -581,7 +638,7 @@ impl CommandHandler {
         adapter_config.adapter_type = adapter.to_string();
         adapter_config.validate().map_err(adapter_to_cli)?;
 
-        let shared = crate::ai::AdapterFactory::create(&adapter_config)
+        let shared = AdapterFactory::create(&adapter_config)
             .await
             .map_err(adapter_to_cli)?;
         {
@@ -714,14 +771,6 @@ impl CommandHandler {
             },
         }
 
-        Ok(EXIT_SUCCESS)
-    }
-
-    async fn handle_repl(&self) -> CliResult<i32> {
-        println!(
-            "{}",
-            self.formatter.format_success("Starting REPL mode (M1.4.3)")
-        );
         Ok(EXIT_SUCCESS)
     }
 

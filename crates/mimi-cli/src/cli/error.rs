@@ -9,6 +9,8 @@ pub const EXIT_NETWORK_ERROR: i32 = 4;
 pub const EXIT_AUTH_ERROR: i32 = 5;
 pub const EXIT_NOT_FOUND: i32 = 6;
 pub const EXIT_IO_ERROR: i32 = 64;
+/// Stopped with Ctrl-C: 128 plus the number of SIGINT, as shells report it.
+pub const EXIT_INTERRUPTED: i32 = 130;
 pub const EXIT_UNKNOWN_ERROR: i32 = 99;
 
 #[derive(Error, Debug)]

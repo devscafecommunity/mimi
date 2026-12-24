@@ -205,9 +205,13 @@ pub enum Commands {
         #[arg(long)]
         startup_script: Option<PathBuf>,
 
-        /// Enable command completion
-        #[arg(long)]
+        /// Complete command names with Tab (the default)
+        #[arg(long, conflicts_with = "no_completion")]
         completion: bool,
+
+        /// Do not complete command names with Tab
+        #[arg(long)]
+        no_completion: bool,
     },
 
     /// Show version information

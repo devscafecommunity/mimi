@@ -16,6 +16,7 @@ pub mod cli;
 pub mod config;
 pub mod logger;
 pub mod parser;
+pub mod repl;
 pub mod ws;
 
 pub use ai::{AdapterConfig, AdapterError, AdapterResult, AiAdapter};

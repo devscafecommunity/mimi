@@ -1,89 +1,124 @@
-//! Special commands for REPL (prefixed with .)
+//! The session's own commands, the ones that start with a dot.
 
+/// A parsed `.command`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpecialCommand {
+    /// The list of commands, or the help of one `mimi` command.
     Help(Option<String>),
     Status,
     Clear,
-    ConfigGet(String),
-    ConfigSet(String, String),
-    History(Option<usize>),
+    /// Forget the conversation so far.
+    Reset,
+    /// The arguments of `mimi config`: `get KEY` or `set KEY VALUE`.
+    Config(Vec<String>),
+    /// Show this many of the last lines typed.
+    History(usize),
     Exit,
-    Shell(String),
 }
 
-impl SpecialCommand {
-    pub fn parse(line: &str) -> Option<Self> {
-        if line.is_empty() {
-            return None;
-        }
+/// Lines `.history` shows when no number is given.
+const DEFAULT_HISTORY_LINES: usize = 20;
 
-        let trimmed = line.trim();
+/// One command: how it is typed, what it does, and how its arguments are read.
+struct Spec {
+    names: &'static [&'static str],
+    usage: &'static str,
+    summary: &'static str,
+    /// `None` when the arguments are not the ones in `usage`.
+    build: fn(&[&str]) -> Option<SpecialCommand>,
+}
 
-        if trimmed.starts_with('!') {
-            let cmd = trimmed[1..].to_string();
-            return Some(Self::Shell(cmd));
-        }
-
-        if !trimmed.starts_with('.') {
-            return None;
-        }
-
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-
-        match parts.as_slice() {
-            [".help"] => Some(Self::Help(None)),
-            [".help", cmd] => Some(Self::Help(Some(cmd.to_string()))),
-
-            [".status"] => Some(Self::Status),
-
-            [".clear"] => Some(Self::Clear),
-
-            [".config", "get", key] => Some(Self::ConfigGet(key.to_string())),
-            [".config", "set", key, value] => {
-                Some(Self::ConfigSet(key.to_string(), value.to_string()))
-            },
-
-            [".history"] => Some(Self::History(None)),
-            [".history", n_str] => n_str.parse::<usize>().ok().map(|n| Self::History(Some(n))),
-
-            [".exit"] | [".quit"] => Some(Self::Exit),
-
+const SPECS: &[Spec] = &[
+    Spec {
+        names: &[".help"],
+        usage: ".help [COMMAND]",
+        summary: "Show this list, or the help of a mimi command",
+        build: |args| match args {
+            [] => Some(SpecialCommand::Help(None)),
+            [command] => Some(SpecialCommand::Help(Some(command.to_string()))),
             _ => None,
-        }
+        },
+    },
+    Spec {
+        names: &[".status"],
+        usage: ".status",
+        summary: "Show the model in use and the size of the conversation",
+        build: |args| args.is_empty().then_some(SpecialCommand::Status),
+    },
+    Spec {
+        names: &[".reset"],
+        usage: ".reset",
+        summary: "Forget the conversation and start a new one",
+        build: |args| args.is_empty().then_some(SpecialCommand::Reset),
+    },
+    Spec {
+        names: &[".clear"],
+        usage: ".clear",
+        summary: "Clear the screen",
+        build: |args| args.is_empty().then_some(SpecialCommand::Clear),
+    },
+    Spec {
+        names: &[".config"],
+        usage: ".config get|set <KEY> [VALUE]",
+        summary: "Read or change a setting",
+        build: |args| {
+            matches!(args, ["get", _] | ["set", _, _])
+                .then(|| SpecialCommand::Config(args.iter().map(|arg| arg.to_string()).collect()))
+        },
+    },
+    Spec {
+        names: &[".history"],
+        usage: ".history [N]",
+        summary: "Show the last N lines typed (20 without N)",
+        build: |args| match args {
+            [] => Some(SpecialCommand::History(DEFAULT_HISTORY_LINES)),
+            [count] => count.parse().ok().map(SpecialCommand::History),
+            _ => None,
+        },
+    },
+    Spec {
+        names: &[".exit", ".quit"],
+        usage: ".exit | .quit",
+        summary: "Leave the session (also Ctrl-D)",
+        build: |args| args.is_empty().then_some(SpecialCommand::Exit),
+    },
+];
+
+/// The shell escape is typed with a `!` instead of a dot, and is listed with the rest.
+const SHELL_ESCAPE: (&str, &str) = ("!<COMMAND>", "Run a command in the system shell");
+
+impl SpecialCommand {
+    /// Reads a line that starts with a dot. The error is the message for the user.
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let mut words = line.split_whitespace();
+        let name = words.next().unwrap_or_default();
+        let args: Vec<&str> = words.collect();
+
+        let spec = SPECS
+            .iter()
+            .find(|spec| spec.names.contains(&name))
+            .ok_or_else(|| format!("unknown command `{name}`; .help lists the commands"))?;
+
+        (spec.build)(&args).ok_or_else(|| format!("usage: {}", spec.usage))
     }
 
-    pub fn execute(&self) -> String {
-        match self {
-            Self::Help(cmd) => {
-                if let Some(cmd_name) = cmd {
-                    format!("Help for {}: (detailed help to be implemented)", cmd_name)
-                } else {
-                    "Special REPL commands:\n  .help [COMMAND]     - Show help\n  .status             - Show system status\n  .clear              - Clear screen\n  .config get <KEY>   - Get config value\n  .config set <KEY> <VAL> - Set config value\n  .history [N]        - Show last N commands\n  .exit / .quit       - Exit REPL\n  !<CMD>              - Run shell command".to_string()
-                }
-            },
+    /// Every name a command can be typed as.
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        SPECS.iter().flat_map(|spec| spec.names.iter().copied())
+    }
 
-            Self::Status => "System status: OK".to_string(),
+    /// One line per command: how to type it and what it does.
+    pub fn summaries() -> String {
+        let rows: Vec<(&str, &str)> = SPECS
+            .iter()
+            .map(|spec| (spec.usage, spec.summary))
+            .chain([SHELL_ESCAPE])
+            .collect();
+        let width = rows.iter().map(|(usage, _)| usage.len()).max().unwrap_or(0);
 
-            Self::Clear => "\x1B[2J\x1B[H".to_string(),
-
-            Self::ConfigGet(key) => {
-                format!("{} = (config not available in Phase 1)", key)
-            },
-
-            Self::ConfigSet(key, value) => format!("Set {} = {}", key, value),
-
-            Self::History(_n) => "History (last entries):\n(to be populated by REPL)".to_string(),
-
-            Self::Exit => "exit".to_string(),
-
-            Self::Shell(cmd) => {
-                match std::process::Command::new("sh").arg("-c").arg(cmd).output() {
-                    Ok(output) => String::from_utf8_lossy(&output.stdout).to_string(),
-                    Err(e) => format!("Shell error: {}", e),
-                }
-            },
-        }
+        rows.iter()
+            .map(|(usage, summary)| format!("  {usage:<width$}  {summary}\n"))
+            .collect()
     }
 }
 
@@ -92,74 +127,78 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_help() {
+    fn test_every_command_is_read_with_its_arguments() {
+        let cases = [
+            (".help", SpecialCommand::Help(None)),
+            (
+                ".help query",
+                SpecialCommand::Help(Some("query".to_string())),
+            ),
+            (".status", SpecialCommand::Status),
+            (".reset", SpecialCommand::Reset),
+            (".clear", SpecialCommand::Clear),
+            (
+                ".config get adapter.default",
+                SpecialCommand::Config(vec!["get".to_string(), "adapter.default".to_string()]),
+            ),
+            (
+                ".config set log.level debug",
+                SpecialCommand::Config(vec![
+                    "set".to_string(),
+                    "log.level".to_string(),
+                    "debug".to_string(),
+                ]),
+            ),
+            (".history", SpecialCommand::History(20)),
+            (".history 30", SpecialCommand::History(30)),
+            (".exit", SpecialCommand::Exit),
+            (".quit", SpecialCommand::Exit),
+            ("  .status  ", SpecialCommand::Status),
+        ];
+
+        for (line, expected) in cases {
+            assert_eq!(SpecialCommand::parse(line), Ok(expected), "{line}");
+        }
+    }
+
+    #[test]
+    fn test_an_unknown_command_is_named_in_the_error() {
+        let error = SpecialCommand::parse(".unknown now").unwrap_err();
+
         assert_eq!(
-            SpecialCommand::parse(".help"),
-            Some(SpecialCommand::Help(None))
-        );
-        assert_eq!(
-            SpecialCommand::parse(".help exec"),
-            Some(SpecialCommand::Help(Some("exec".to_string())))
+            error,
+            "unknown command `.unknown`; .help lists the commands"
         );
     }
 
     #[test]
-    fn test_parse_status() {
-        assert_eq!(
-            SpecialCommand::parse(".status"),
-            Some(SpecialCommand::Status)
-        );
+    fn test_wrong_arguments_answer_with_the_usage() {
+        let cases = [
+            (".status now", "usage: .status"),
+            (".history many", "usage: .history [N]"),
+            (".history 1 2", "usage: .history [N]"),
+            (".config", "usage: .config get|set <KEY> [VALUE]"),
+            (".config get", "usage: .config get|set <KEY> [VALUE]"),
+            (".config drop key", "usage: .config get|set <KEY> [VALUE]"),
+            (".exit now", "usage: .exit | .quit"),
+        ];
+
+        for (line, expected) in cases {
+            assert_eq!(
+                SpecialCommand::parse(line),
+                Err(expected.to_string()),
+                "{line}"
+            );
+        }
     }
 
     #[test]
-    fn test_parse_clear() {
-        assert_eq!(SpecialCommand::parse(".clear"), Some(SpecialCommand::Clear));
-    }
+    fn test_the_help_lists_every_command_once() {
+        let summaries = SpecialCommand::summaries();
 
-    #[test]
-    fn test_parse_config() {
-        assert_eq!(
-            SpecialCommand::parse(".config get key"),
-            Some(SpecialCommand::ConfigGet("key".to_string()))
-        );
-        assert_eq!(
-            SpecialCommand::parse(".config set key value"),
-            Some(SpecialCommand::ConfigSet(
-                "key".to_string(),
-                "value".to_string()
-            ))
-        );
-    }
-
-    #[test]
-    fn test_parse_history() {
-        assert_eq!(
-            SpecialCommand::parse(".history"),
-            Some(SpecialCommand::History(None))
-        );
-        assert_eq!(
-            SpecialCommand::parse(".history 30"),
-            Some(SpecialCommand::History(Some(30)))
-        );
-    }
-
-    #[test]
-    fn test_parse_exit() {
-        assert_eq!(SpecialCommand::parse(".exit"), Some(SpecialCommand::Exit));
-        assert_eq!(SpecialCommand::parse(".quit"), Some(SpecialCommand::Exit));
-    }
-
-    #[test]
-    fn test_parse_shell() {
-        assert_eq!(
-            SpecialCommand::parse("!ls -la"),
-            Some(SpecialCommand::Shell("ls -la".to_string()))
-        );
-    }
-
-    #[test]
-    fn test_parse_invalid() {
-        assert_eq!(SpecialCommand::parse("invalid"), None);
-        assert_eq!(SpecialCommand::parse(".unknown"), None);
+        assert_eq!(summaries.lines().count(), SPECS.len() + 1);
+        for name in SpecialCommand::names().chain(["!<COMMAND>"]) {
+            assert!(summaries.contains(name), "{name} is missing from the help");
+        }
     }
 }
