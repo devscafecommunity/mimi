@@ -18,10 +18,6 @@ use mimi_core::PandoraClient;
 const PROMPT: &str = "mimi> ";
 const CONTINUATION_PROMPT: &str = "... ";
 
-/// The conversation so far may take one part in this many of the model's context. The
-/// rest is for the next question and its answer.
-const CONTEXT_PARTS_PER_HISTORY: u32 = 2;
-
 /// Subcommands that run a loop of their own and cannot start inside a session.
 const NOT_IN_A_SESSION: [&str; 2] = ["daemon", "repl"];
 
@@ -118,7 +114,7 @@ impl Session<'_> {
             .handler
             .adapter_chain()
             .ok()
-            .and_then(|adapters| adapters.first().map(described))
+            .and_then(|adapters| adapters.first().map(AdapterConfig::described))
             .map_or(String::new(), |model| format!(" with {model}"));
 
         format!(
@@ -238,9 +234,11 @@ impl Session<'_> {
             user: message,
             assistant: response.content,
         };
-        let forgotten =
-            self.conversation
-                .record(exchange, response.tokens_used, history_budget(&adapters));
+        let forgotten = self.conversation.record(
+            exchange,
+            response.tokens_used,
+            Conversation::budget(&adapters),
+        );
         if forgotten > 0 {
             eprintln!(
                 "(to stay within the model's context, the oldest part of the conversation was \
@@ -305,16 +303,20 @@ impl Session<'_> {
             Ok(()) => "reachable".to_string(),
             Err(error) => format!("unreachable: {error}"),
         };
-        let model = format!("{} ({reachable})", described(primary));
+        let model = format!("{} ({reachable})", primary.described());
         let stand_ins = match stand_ins {
             [] => "none".to_string(),
-            several => several.iter().map(described).collect::<Vec<_>>().join(", "),
+            several => several
+                .iter()
+                .map(AdapterConfig::described)
+                .collect::<Vec<_>>()
+                .join(", "),
         };
         let conversation = format!(
             "exchanges: {}, tokens: {} of {}",
             self.conversation.len(),
             self.conversation.tokens(),
-            history_budget(&adapters)
+            Conversation::budget(&adapters)
         );
 
         let recall = self.recall;
@@ -377,17 +379,6 @@ fn continuation(typed: &str) -> (&str, bool) {
 }
 
 /// How an adapter is named to the user: its model and where it runs.
-fn described(adapter: &AdapterConfig) -> String {
-    format!("{} at {}", adapter.model, adapter.label())
-}
-
-/// Tokens the conversation may take before its oldest exchanges are forgotten.
-fn history_budget(adapters: &[AdapterConfig]) -> u32 {
-    adapters.first().map_or(u32::MAX, |primary| {
-        primary.context_window() / CONTEXT_PARTS_PER_HISTORY
-    })
-}
-
 fn with_first(first: &str, rest: Vec<String>) -> Vec<String> {
     std::iter::once(first.to_string()).chain(rest).collect()
 }

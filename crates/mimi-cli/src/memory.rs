@@ -305,6 +305,11 @@ async fn recollect(
     }
 }
 
+/// The status line of memories switched off, which needs no look at the graph.
+pub fn switched_off() -> String {
+    format!("off ({SWITCH_VAR}={OFF})")
+}
+
 /// One line about the memory, for a status display.
 pub async fn status_line(
     pandora: &PandoraClient,
@@ -312,7 +317,7 @@ pub async fn status_line(
     settings: RecallSettings,
 ) -> String {
     if !settings.enabled {
-        return format!("off ({SWITCH_VAR}={OFF})");
+        return switched_off();
     }
     if !pandora.is_neo4j_connected() {
         return format!("off: Neo4j does not answer at {}", pandora.neo4j_uri());

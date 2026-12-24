@@ -201,6 +201,11 @@ impl AdapterConfig {
             .and_then(|mode| mode.embedding_model(lookup))
     }
 
+    /// The model and where it runs, for a status display.
+    pub fn described(&self) -> String {
+        format!("{} at {}", self.model, self.label())
+    }
+
     /// How error messages name this adapter: the endpoint tells two Ollama servers apart.
     pub fn label(&self) -> String {
         match (self.adapter_type.as_str(), self.endpoint.as_deref()) {

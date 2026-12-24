@@ -2,7 +2,11 @@
 
 use std::collections::VecDeque;
 
-use crate::ai::Exchange;
+use crate::ai::{AdapterConfig, Exchange};
+
+/// The conversation so far may take one part in this many of the model's context. The
+/// rest is for the next question and its answer.
+const CONTEXT_PARTS_PER_HISTORY: u32 = 2;
 
 /// The exchanges still remembered, each with the tokens it takes in the model's context.
 #[derive(Debug, Default)]
@@ -11,6 +15,14 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    /// Tokens a conversation with the first of `adapters` may take before its oldest
+    /// exchanges are forgotten.
+    pub fn budget(adapters: &[AdapterConfig]) -> u32 {
+        adapters.first().map_or(u32::MAX, |primary| {
+            primary.context_window() / CONTEXT_PARTS_PER_HISTORY
+        })
+    }
+
     /// The remembered exchanges, oldest first, to send along with the next question.
     pub fn history(&self) -> Vec<Exchange> {
         self.remembered
