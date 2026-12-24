@@ -111,9 +111,8 @@ fn unusable(error: ReadlineError) -> CliError {
 
 #[cfg(test)]
 mod tests {
-    use tempfile::tempdir;
-
     use super::*;
+    use crate::repl::scratch::Scratch;
 
     fn config(history_file: PathBuf) -> ReplConfig {
         ReplConfig {
@@ -128,7 +127,7 @@ mod tests {
 
     #[test]
     fn test_the_history_survives_from_one_session_to_the_next() {
-        let home = tempdir().unwrap();
+        let home = Scratch::new();
         // The directory does not exist yet, as on a first run.
         let config = config(home.path().join(".mimi").join("repl_history"));
 
@@ -143,7 +142,7 @@ mod tests {
 
     #[test]
     fn test_recent_gives_the_last_lines_oldest_first() {
-        let home = tempdir().unwrap();
+        let home = Scratch::new();
         let mut editor = open(&config(home.path().join("history")), true);
         for line in ["one", "two", "three"] {
             editor.remember(line);
@@ -155,7 +154,7 @@ mod tests {
 
     #[test]
     fn test_only_the_newest_lines_are_kept_up_to_the_limit() {
-        let home = tempdir().unwrap();
+        let home = Scratch::new();
         let config = ReplConfig {
             max_history: 2,
             ..config(home.path().join("history"))
@@ -172,7 +171,7 @@ mod tests {
 
     #[test]
     fn test_no_history_leaves_the_file_alone() {
-        let home = tempdir().unwrap();
+        let home = Scratch::new();
         let config = ReplConfig {
             no_history: true,
             ..config(home.path().join("history"))
@@ -188,7 +187,7 @@ mod tests {
 
     #[test]
     fn test_piped_lines_do_not_reach_the_history_file() {
-        let home = tempdir().unwrap();
+        let home = Scratch::new();
         let config = config(home.path().join("history"));
 
         let mut editor = open(&config, false);
