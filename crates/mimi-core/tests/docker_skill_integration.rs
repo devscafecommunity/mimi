@@ -4,10 +4,9 @@
 
 #![cfg(feature = "docker-kill")]
 
-use std::time::Duration;
-
 use mimi_core::{
-    odlaguna::OdlagunaWatchdog, run_bollard_skill_supervised, OdlagunaDeadlineError,
+    odlaguna::OdlagunaWatchdog, run_bollard_skill_supervised, InterventionContext,
+    OdlagunaDeadlineError,
 };
 use ryzu_runtime::{ResourceLimits, SkillRunRequest, SkillRunStatus};
 
@@ -35,15 +34,14 @@ async fn odlaguna_deadline_kills_slow_skill() {
         heartbeat_interval_secs: None,
     };
 
-    use mimi_core::InterventionContext;
     let err = run_bollard_skill_supervised(
         &mut watchdog,
         "odl-test",
         request,
         InterventionContext::default(),
     )
-        .await
-        .expect_err("should hit odlaguna deadline");
+    .await
+    .expect_err("should hit odlaguna deadline");
 
     assert!(matches!(err, OdlagunaDeadlineError::Timeout));
 }
@@ -72,8 +70,8 @@ async fn supervised_echo_succeeds() {
         request,
         InterventionContext::default(),
     )
-        .await
-        .expect("run");
+    .await
+    .expect("run");
 
     assert_eq!(result.status, SkillRunStatus::Completed);
 }

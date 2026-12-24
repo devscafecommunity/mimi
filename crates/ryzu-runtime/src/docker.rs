@@ -11,11 +11,11 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::cgroup::{violation_from_stats, ResourceViolation};
-use crate::config::{ResourceLimits, SkillRunRequest, SkillRunResult, SkillRunStatus};
+use crate::config::{SkillRunRequest, SkillRunResult, SkillRunStatus};
 use crate::heartbeat::{watch_heartbeat_loss, HeartbeatConfig};
 use crate::lifecycle::RestartPolicy;
-use crate::warm_pool::SkillWarmPool;
 use crate::runtime::SkillRuntime;
+use crate::warm_pool::SkillWarmPool;
 
 pub struct BollardSkillRuntime {
     docker: Docker,
@@ -29,8 +29,7 @@ impl BollardSkillRuntime {
 
     pub fn with_pool(max_concurrent: u32) -> Result<Self> {
         Ok(Self {
-            docker: Docker::connect_with_local_defaults()
-                .context("connect to Docker socket")?,
+            docker: Docker::connect_with_local_defaults().context("connect to Docker socket")?,
             pool: SkillWarmPool::new(max_concurrent),
         })
     }
@@ -255,10 +254,9 @@ impl BollardSkillRuntime {
         container_id: &str,
         timeout_ms: u64,
     ) -> Result<SkillRunResult> {
-        let wait_fut = self.docker.wait_container(
-            container_id,
-            None::<WaitContainerOptions<String>>,
-        );
+        let wait_fut = self
+            .docker
+            .wait_container(container_id, None::<WaitContainerOptions<String>>);
 
         let wait_result = timeout(
             Duration::from_millis(timeout_ms.max(1)),

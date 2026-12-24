@@ -20,6 +20,12 @@ FOR (m:Metadata) REQUIRE m.id IS UNIQUE;
 CREATE CONSTRAINT odlaguna_audit_id IF NOT EXISTS
 FOR (a:OdlagunaAudit) REQUIRE a.id IS UNIQUE;
 
+CREATE CONSTRAINT memory_id IF NOT EXISTS
+FOR (m:Memory) REQUIRE m.id IS UNIQUE;
+
+// The vector index over Memory.embedding (`memory_embedding`) is created by Pandora with
+// the first memory, because its size is that of the embedding model in use.
+
 // Property EXISTENCE constraints require Neo4j Enterprise — enforce in app/seed on Community.
 
 // --- Indexes for hot-path queries ---

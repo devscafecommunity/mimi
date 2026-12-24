@@ -87,6 +87,7 @@ async fn test_websocket_streaming_response_chunks() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();
@@ -117,6 +118,7 @@ async fn test_websocket_multiple_streaming_connections() {
                 temperature: None,
                 max_tokens: None,
                 system_context: None,
+                history: Vec::new(),
             };
 
             let best = reg.get_best_available().await?;
@@ -128,9 +130,8 @@ async fn test_websocket_multiple_streaming_connections() {
 
     let mut success_count = 0;
     for handle in handles {
-        match handle.await {
-            Ok(Ok(_)) => success_count += 1,
-            _ => {},
+        if let Ok(Ok(_)) = handle.await {
+            success_count += 1;
         }
     }
 
@@ -169,6 +170,7 @@ async fn test_websocket_streaming_with_backpressure() {
         temperature: Some(0.9),
         max_tokens: Some(2000),
         system_context: None,
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();
@@ -194,6 +196,7 @@ async fn test_websocket_streaming_message_ordering() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();
@@ -205,6 +208,7 @@ async fn test_websocket_streaming_message_ordering() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let response2 = best_adapter.lock().await.invoke(request2).await.unwrap();

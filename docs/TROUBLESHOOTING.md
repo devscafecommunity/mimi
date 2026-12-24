@@ -34,6 +34,19 @@ On Debian-based images, install `pkg-config` and `libssl-dev` (see root `Dockerf
 - Check logs: `docker logs mimi-neo4j`
 - Default auth: `neo4j` / `mimi-password` (change in production).
 
+**`Pandora Neo4j unavailable at …; using in-memory heatmap only`**
+
+The command still runs, without the graph and without memories. `mimi` tries Neo4j once and
+waits at most `NEO4J_CONNECT_TIMEOUT_MS` (3000) for it.
+
+- `Connection refused`: Neo4j is not running. `docker compose up -d neo4j`.
+- `no answer within 3000 ms`: the server is slow to answer, or `NEO4J_USER` / `NEO4J_PASSWORD`
+  are rejected: the driver retries a rejected login until the wait is over.
+
+**`memories are kept in Neo4j, which does not answer at …`**
+
+The `mimi memory` commands need Neo4j: see the entry above and [MEMORY.md](./MEMORY.md).
+
 **`neo4j-apply-schema.sh`: Connection refused**
 
 Neo4j was still starting. Wait ~30–60s after `docker compose up -d neo4j`, then re-run `./scripts/neo4j-apply-schema.sh` (the script now waits for Bolt automatically).
@@ -64,9 +77,11 @@ An Odlaguna background supervisor must not run for one-shot `mimi exec` (it keep
 
 **Adapter errors / timeouts**
 
-- Ollama Cloud: set `OLLAMA_API_KEY` and `OLLAMA_ENDPOINT=https://ollama.com` (not `localhost:11434`).
+- Local Ollama (default): `ollama ps` / `ollama list`, then see [OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md).
+- Ollama Cloud as the primary: set `OLLAMA_API_KEY` and `OLLAMA_ENDPOINT=https://ollama.com`. The key alone keeps the local model first.
 - Test the key: see [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md).
-- Optional Gemini fallback: `GEMINI_API_KEY`.
+- Optional stand-ins when the primary adapter fails: Ollama Cloud (`OLLAMA_API_KEY`) and Gemini (`GEMINI_API_KEY`); `MIMI_ADAPTER_FALLBACK=off` disables them.
+- The exit code tells the kinds of failure apart: 4 unreachable or timed out, 5 rejected key, 6 missing model.
 - Run `mimi debug status` (when backend is connected).
 - Increase adapter timeout in config; see `M1.5.5-PERFORMANCE-MONITORING.md`.
 

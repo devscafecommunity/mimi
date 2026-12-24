@@ -70,6 +70,7 @@ async fn test_http_post_query_endpoint() {
         temperature: Some(0.5),
         max_tokens: Some(512),
         system_context: None,
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();
@@ -96,6 +97,7 @@ async fn test_http_json_response_format() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();
@@ -123,6 +125,7 @@ async fn test_http_query_with_system_context() {
         temperature: Some(0.3),
         max_tokens: Some(100),
         system_context: Some("You are a programming historian".to_string()),
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();

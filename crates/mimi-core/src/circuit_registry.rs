@@ -35,6 +35,12 @@ impl CircuitBreakerRegistry {
     }
 }
 
+impl Default for CircuitBreakerRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegistrySnapshots {
     pub pandora: CircuitBreakerSnapshot,

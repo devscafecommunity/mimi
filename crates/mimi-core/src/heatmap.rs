@@ -128,6 +128,10 @@ impl HeatmapManager {
         self.nodes.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
     pub fn snapshot_for_persist(&self, now_secs: u64) -> Vec<HeatmapNode> {
         self.nodes
             .iter()

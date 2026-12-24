@@ -45,7 +45,7 @@ MiMi is a cognitive orchestration stack: **Beatrice** (I/O), **Mimi core** (stat
 2. Beatrice validates input and resolves auth (when enabled).
 3. Request is encoded (`MessageSerializer`) and routed (`MessageRouter` topics under `mimi/`).
 4. `StateManager` moves `Idle → Listening → Processing → …` and schedules work on the task queue.
-5. `AdapterRegistry` selects a healthy adapter (Gemini/Ollama) with fallback and performance tracking.
+5. The adapter chain answers: local Ollama first, then Ollama Cloud and Gemini when their own keys are set. A circuit breaker guards the first adapter, and a failure of all of them is an error, not an answer.
 6. Response returns via CLI output, HTTP (when server is bound), or WebSocket event stream.
 
 ## State machine

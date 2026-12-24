@@ -5,7 +5,10 @@ use chrono::{DateTime, Utc};
 use neo4rs::{Graph, Query};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpStream;
 use tokio::sync::Mutex;
+use tokio::time::timeout;
 
 pub const MIMI_CHECKPOINT_METADATA_ID: &str = "meta:mimi-checkpoint";
 
@@ -98,9 +101,68 @@ pub struct ContextBundle {
     pub prompt_block: String,
 }
 
-enum PandoraBackend {
+pub(crate) enum PandoraBackend {
     Mock,
     Neo4j(Graph),
+}
+
+/// How long Pandora waits for Neo4j to answer before it runs on memory alone.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const CONNECT_TIMEOUT_VAR: &str = "NEO4J_CONNECT_TIMEOUT_MS";
+const BOLT_PORT: u16 = 7687;
+
+/// The wait for Neo4j: `NEO4J_CONNECT_TIMEOUT_MS` when it is a number above zero.
+fn connect_timeout_with(lookup: impl Fn(&str) -> Option<String>) -> Duration {
+    lookup(CONNECT_TIMEOUT_VAR)
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map_or(CONNECT_TIMEOUT, Duration::from_millis)
+}
+
+/// Host and port of a Bolt address such as `bolt://neo4j:7687` or `neo4j+s://db.example`.
+fn bolt_address(uri: &str) -> (String, u16) {
+    let authority = uri.split_once("://").map_or(uri, |(_, rest)| rest);
+    let authority = authority.split(['/', '?']).next().unwrap_or(authority);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+
+    // An IPv6 address is written in brackets, so its own colons are not the port's.
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (host, port.parse().ok()),
+        _ => (authority, None),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    (host.to_string(), port.unwrap_or(BOLT_PORT))
+}
+
+/// Opens the graph, or says why not within `wait`.
+///
+/// The driver retries a refused connection for a minute. A server that is not there is
+/// found out first, with one connection attempt that fails at once.
+async fn connect(config: &Neo4jConfig, wait: Duration) -> std::result::Result<Graph, String> {
+    let (host, port) = bolt_address(&config.uri);
+    let opened = async {
+        TcpStream::connect((host.as_str(), port))
+            .await
+            .map_err(|err| err.to_string())?;
+        let graph = Graph::new(&config.uri, &config.username, &config.password)
+            .await
+            .map_err(|err| err.to_string())?;
+        graph
+            .run(Query::new("RETURN 1 AS ok".to_string()))
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(graph)
+    };
+
+    timeout(wait, opened).await.unwrap_or_else(|_| {
+        // The driver also retries a rejected login until the wait is over.
+        Err(format!(
+            "no answer within {} ms; check NEO4J_USER and NEO4J_PASSWORD if the server is up",
+            wait.as_millis()
+        ))
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,11 +177,12 @@ pub struct OdlagunaAuditRecord {
 
 pub struct PandoraClient {
     config: Neo4jConfig,
-    backend: PandoraBackend,
+    pub(crate) backend: PandoraBackend,
     heatmap: Arc<Mutex<HeatmapManager>>,
     l1_cache: Arc<Mutex<L1ContextCache>>,
     checkpoint_store: Arc<Mutex<Option<MimiCheckpoint>>>,
     odlaguna_audit: Arc<Mutex<Vec<OdlagunaAuditRecord>>>,
+    pub(crate) shelf: Mutex<crate::pandora_memory::Shelf>,
 }
 
 impl PandoraClient {
@@ -133,27 +196,16 @@ impl PandoraClient {
         let checkpoint_store = Arc::new(Mutex::new(None));
         let odlaguna_audit = Arc::new(Mutex::new(Vec::new()));
 
-        let backend = match Graph::new(&config.uri, &config.username, &config.password).await {
+        let wait = connect_timeout_with(|key| std::env::var(key).ok());
+        let backend = match connect(&config, wait).await {
             Ok(graph) => {
-                let ping = graph
-                    .run(Query::new("RETURN 1 AS ok".to_string()))
-                    .await;
-                if ping.is_ok() {
-                    info!("Pandora connected to Neo4j at {}", config.uri);
-                    PandoraBackend::Neo4j(graph)
-                } else {
-                    warn!(
-                        "Pandora Neo4j ping failed at {}; using in-memory heatmap only",
-                        config.uri
-                    );
-                    PandoraBackend::Mock
-                }
+                info!("Pandora connected to Neo4j at {}", config.uri);
+                PandoraBackend::Neo4j(graph)
             },
             Err(err) => {
                 warn!(
                     "Pandora Neo4j unavailable at {} ({}); using in-memory heatmap only",
-                    config.uri,
-                    err
+                    config.uri, err
                 );
                 PandoraBackend::Mock
             },
@@ -166,6 +218,7 @@ impl PandoraClient {
             l1_cache,
             checkpoint_store,
             odlaguna_audit,
+            shelf: Mutex::default(),
         })
     }
 
@@ -268,15 +321,8 @@ impl PandoraClient {
         }
 
         if let PandoraBackend::Neo4j(graph) = &self.backend {
-            self.neo4j_upsert_context(
-                graph,
-                id,
-                label,
-                now_secs,
-                INITIAL_TEMPERATURE,
-                1,
-            )
-            .await?;
+            self.neo4j_upsert_context(graph, id, label, now_secs, INITIAL_TEMPERATURE, 1)
+                .await?;
         }
 
         self.l1_put_record(id, label, now_secs, INITIAL_TEMPERATURE, 1, String::new())
@@ -302,8 +348,7 @@ impl PandoraClient {
     pub async fn register_skill(&self, id: &str, name: &str, status: &str) -> Result<()> {
         if let PandoraBackend::Neo4j(graph) = &self.backend {
             let query = Query::new(
-                "MERGE (s:Skill {id: $id}) SET s.name = $name, s.status = $status"
-                    .to_string(),
+                "MERGE (s:Skill {id: $id}) SET s.name = $name, s.status = $status".to_string(),
             )
             .param("id", id)
             .param("name", name)
@@ -409,12 +454,13 @@ impl PandoraClient {
     }
 
     /// Hot nodes above `min_heat`, sorted by heat descending.
-    pub async fn get_hot_nodes(&self, min_heat: f64, limit: usize) -> Result<Vec<ContextHeatRecord>> {
+    pub async fn get_hot_nodes(
+        &self,
+        min_heat: f64,
+        limit: usize,
+    ) -> Result<Vec<ContextHeatRecord>> {
         let hot = self.hot_contexts(limit).await?;
-        Ok(hot
-            .into_iter()
-            .filter(|n| n.heat >= min_heat)
-            .collect())
+        Ok(hot.into_iter().filter(|n| n.heat >= min_heat).collect())
     }
 
     pub async fn get_by_temperature_range(
@@ -439,12 +485,18 @@ impl PandoraClient {
         limit: usize,
     ) -> Result<Vec<ContextNeighbor>> {
         if let PandoraBackend::Neo4j(graph) = &self.backend {
-            return self.neo4j_expand_context(graph, root_id, max_hops, limit).await;
+            return self
+                .neo4j_expand_context(graph, root_id, max_hops, limit)
+                .await;
         }
         Ok(vec![])
     }
 
-    pub async fn search_contexts(&self, needle: &str, limit: usize) -> Result<Vec<ContextHeatRecord>> {
+    pub async fn search_contexts(
+        &self,
+        needle: &str,
+        limit: usize,
+    ) -> Result<Vec<ContextHeatRecord>> {
         if let PandoraBackend::Neo4j(graph) = &self.backend {
             return self.neo4j_search_contexts(graph, needle, limit).await;
         }
@@ -517,7 +569,7 @@ impl PandoraClient {
             cache
                 .hot_snapshot(limit.max(1))
                 .into_iter()
-                .map(|c| cached_to_record(c))
+                .map(cached_to_record)
                 .collect::<Vec<_>>()
         };
 
@@ -535,7 +587,10 @@ impl PandoraClient {
     }
 
     /// Periodic Mimi orchestrator checkpoint (M2 T2.4 / acceptance).
-    pub async fn save_mimi_checkpoint(&self, state: &crate::state_machine::StateManager) -> Result<()> {
+    pub async fn save_mimi_checkpoint(
+        &self,
+        state: &crate::state_machine::StateManager,
+    ) -> Result<()> {
         let checkpoint = MimiCheckpoint {
             version: 1,
             state: format!("{:?}", state.current_state()),
@@ -616,9 +671,7 @@ impl PandoraClient {
 
         debug!(
             "Persisting critical state: {:?} at {} -> {}",
-            state,
-            timestamp,
-            node_id
+            state, timestamp, node_id
         );
 
         if let PandoraBackend::Neo4j(graph) = &self.backend {
@@ -648,9 +701,7 @@ impl PandoraClient {
     ) -> Result<Vec<StateHistoryRecord>> {
         debug!(
             "Querying state history: {} to {} filter={:?}",
-            from,
-            to,
-            state_filter
+            from, to, state_filter
         );
 
         if let PandoraBackend::Neo4j(graph) = &self.backend {
@@ -720,7 +771,9 @@ impl PandoraClient {
 
             if let Ok(mut rows) = graph.execute(query).await {
                 while let Ok(Some(row)) = rows.next().await {
-                    let action = row.get::<String>("action").unwrap_or_else(|_| "unknown".into());
+                    let action = row
+                        .get::<String>("action")
+                        .unwrap_or_else(|_| "unknown".into());
                     let frequency = row.get::<i64>("frequency").unwrap_or(0) as u32;
                     let last_at = row
                         .get::<chrono::DateTime<chrono::FixedOffset>>("last_at")
@@ -752,7 +805,7 @@ impl PandoraClient {
             }
         }
 
-        patterns.sort_by(|a, b| b.last_occurrence.cmp(&a.last_occurrence));
+        patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.last_occurrence));
         Ok(patterns)
     }
 
@@ -864,7 +917,11 @@ impl PandoraClient {
         Ok(())
     }
 
-    async fn neo4j_get_context(&self, graph: &Graph, id: &str) -> Result<Option<ContextHeatRecord>> {
+    async fn neo4j_get_context(
+        &self,
+        graph: &Graph,
+        id: &str,
+    ) -> Result<Option<ContextHeatRecord>> {
         let query = Query::new(
             "MATCH (c:Context {id: $id}) RETURN c.id AS id, c.label AS label, coalesce(c.heat, 0.0) AS heat, c.last_accessed AS last_accessed, coalesce(c.access_count, 0) AS access_count LIMIT 1"
                 .to_string(),
@@ -1072,9 +1129,7 @@ fn format_context_prompt(
         let label = node.label.as_deref().unwrap_or(&node.id);
         lines.push(format!(
             "- {} (heat={:.3}, accesses={})",
-            label,
-            node.heat,
-            node.access_count
+            label, node.heat, node.access_count
         ));
     }
 
@@ -1090,11 +1145,7 @@ fn format_context_prompt(
                 .unwrap_or_default();
             lines.push(format!(
                 "- [{} depth={}] {}{} (heat={:.3})",
-                n.kind,
-                n.depth,
-                n.label,
-                detail,
-                n.heat
+                n.kind, n.depth, n.label, detail, n.heat
             ));
         }
     }
@@ -1131,13 +1182,7 @@ fn merge_hot_contexts(
         .map(|r| {
             let age = now_secs.saturating_sub(r.last_accessed_secs);
             let heat = decayed_temperature(r.heat, DEFAULT_LAMBDA, age);
-            (
-                r.id.clone(),
-                ContextHeatRecord {
-                    heat,
-                    ..r
-                },
-            )
+            (r.id.clone(), ContextHeatRecord { heat, ..r })
         })
         .collect();
 
@@ -1157,7 +1202,11 @@ fn merge_hot_contexts(
     }
 
     let mut merged: Vec<ContextHeatRecord> = map.into_values().collect();
-    merged.sort_by(|a, b| b.heat.partial_cmp(&a.heat).unwrap_or(std::cmp::Ordering::Equal));
+    merged.sort_by(|a, b| {
+        b.heat
+            .partial_cmp(&a.heat)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     merged.truncate(limit);
     merged
 }
@@ -1187,12 +1236,7 @@ fn patterns_from_odlaguna_audit(
             .as_ref()
             .map(|c| vec!["docker".to_string(), c.clone()])
             .unwrap_or_default();
-        merge_failure_pattern(
-            &mut patterns,
-            record.action.clone(),
-            1,
-            record.recorded_at,
-        );
+        merge_failure_pattern(&mut patterns, record.action.clone(), 1, record.recorded_at);
         if let Some(last) = patterns.last_mut() {
             if !states.is_empty() && last.states_involved.is_empty() {
                 last.states_involved = states;
@@ -1239,6 +1283,102 @@ mod tests {
     async fn test_create_pandora_client() {
         let client = PandoraClient::new().await;
         assert!(client.is_ok());
+    }
+
+    #[test]
+    fn test_the_wait_for_neo4j_comes_from_the_environment_when_it_is_a_duration() {
+        let cases = [
+            (None, CONNECT_TIMEOUT),
+            (Some("500"), Duration::from_millis(500)),
+            (Some(" 20000 "), Duration::from_secs(20)),
+            (Some("0"), CONNECT_TIMEOUT),
+            (Some("-1"), CONNECT_TIMEOUT),
+            (Some("soon"), CONNECT_TIMEOUT),
+            (Some(""), CONNECT_TIMEOUT),
+        ];
+
+        for (raw, expected) in cases {
+            let wait = connect_timeout_with(|key| {
+                assert_eq!(key, CONNECT_TIMEOUT_VAR);
+                raw.map(str::to_string)
+            });
+            assert_eq!(wait, expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_the_bolt_address_is_read_from_the_uri() {
+        let cases = [
+            ("bolt://localhost:7687", ("localhost", 7687)),
+            ("bolt://neo4j:17687", ("neo4j", 17687)),
+            ("neo4j+s://db.example.org", ("db.example.org", 7687)),
+            (
+                "bolt://user:secret@graph.internal:7000/db",
+                ("graph.internal", 7000),
+            ),
+            ("127.0.0.1:7688", ("127.0.0.1", 7688)),
+            ("localhost", ("localhost", 7687)),
+            ("bolt://[::1]:7687", ("::1", 7687)),
+            ("bolt://[::1]", ("::1", 7687)),
+        ];
+
+        for (uri, (host, port)) in cases {
+            assert_eq!(bolt_address(uri), (host.to_string(), port), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_server_that_is_not_there_is_given_up_on_at_once() {
+        let started = std::time::Instant::now();
+
+        let client = PandoraClient::with_config(Neo4jConfig {
+            uri: "bolt://127.0.0.1:1".to_string(),
+            ..Neo4jConfig::default()
+        })
+        .await
+        .expect("client");
+
+        assert!(!client.is_neo4j_connected());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_server_that_never_answers_is_given_up_on_after_the_wait() {
+        // Accepts the connection and then says nothing, like a server that hangs.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("bolt://{}", silent.local_addr().unwrap());
+        let held = tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((stream, _)) = silent.accept().await {
+                open.push(stream);
+            }
+        });
+        let config = Neo4jConfig {
+            uri,
+            ..Neo4jConfig::default()
+        };
+        let started = std::time::Instant::now();
+
+        // Bounded here as well: without the wait the driver never returns.
+        let outcome = timeout(
+            Duration::from_secs(5),
+            connect(&config, Duration::from_millis(300)),
+        )
+        .await
+        .expect("the wait for Neo4j is not applied");
+
+        held.abort();
+        let reason = outcome.err().expect("a silent server is not a connection");
+        assert!(reason.starts_with("no answer within 300 ms"), "{reason}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
@@ -1298,6 +1438,7 @@ mod tests {
         assert_eq!(hot.len(), 1);
     }
 
+    #[tokio::test]
     async fn test_resolve_context_bundle_in_memory() {
         let client = PandoraClient::with_config(Neo4jConfig {
             uri: "bolt://127.0.0.1:1".to_string(),
@@ -1316,6 +1457,7 @@ mod tests {
         assert!(!bundle.query_context_id.is_empty());
     }
 
+    #[tokio::test]
     async fn test_flush_heatmap_without_neo4j() {
         let client = PandoraClient::with_config(Neo4jConfig {
             uri: "bolt://127.0.0.1:1".to_string(),

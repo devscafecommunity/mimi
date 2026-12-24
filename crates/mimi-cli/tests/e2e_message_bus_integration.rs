@@ -97,6 +97,7 @@ async fn test_message_bus_publish_subscribe_pattern() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -126,6 +127,7 @@ async fn test_message_bus_topic_routing() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let adapter1 = registry.get("topic1").await.unwrap();
@@ -139,6 +141,7 @@ async fn test_message_bus_topic_routing() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
     let resp2 = adapter2.lock().await.invoke(req2).await.unwrap();
     assert!(resp2.content.contains("Topic 2"));

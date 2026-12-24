@@ -1,22 +1,22 @@
 //! Image pre-pull + concurrency cap (M3.1.3 warm pool baseline).
 
-use std::collections::HashSet;
-use std::sync::Mutex;
-
-use anyhow::{Context, Result};
-use tracing::info;
+use anyhow::Result;
 
 use crate::pool::SkillContainerPool;
 
 #[cfg(feature = "docker")]
-use bollard::image::CreateImageOptions;
-#[cfg(feature = "docker")]
-use bollard::Docker;
-#[cfg(feature = "docker")]
-use futures_util::StreamExt;
+use {
+    anyhow::Context,
+    bollard::{image::CreateImageOptions, Docker},
+    futures_util::StreamExt,
+    std::{collections::HashSet, sync::Mutex},
+    tracing::info,
+};
 
 pub struct SkillWarmPool {
     pub concurrency: SkillContainerPool,
+    /// Images already pulled by [`Self::prewarm_image`].
+    #[cfg(feature = "docker")]
     warmed: Mutex<HashSet<String>>,
 }
 
@@ -24,6 +24,7 @@ impl SkillWarmPool {
     pub fn new(max_concurrent: u32) -> Self {
         Self {
             concurrency: SkillContainerPool::new(max_concurrent),
+            #[cfg(feature = "docker")]
             warmed: Mutex::new(HashSet::new()),
         }
     }

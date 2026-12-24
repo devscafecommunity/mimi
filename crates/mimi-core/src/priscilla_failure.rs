@@ -68,14 +68,16 @@ pub fn insights_for_draft(
         out.push(PatternInsight {
             concern: format!(
                 "Pandora failure pattern \"{}\" — {} occurrence(s) in window{}",
-                p.pattern_type,
-                p.frequency,
-                states
+                p.pattern_type, p.frequency, states
             ),
             weight: score,
         });
     }
-    out.sort_by(|a, b| b.weight.partial_cmp(&a.weight).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| {
+        b.weight
+            .partial_cmp(&a.weight)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     out.truncate(5);
     out
 }

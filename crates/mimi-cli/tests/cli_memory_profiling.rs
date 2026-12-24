@@ -411,7 +411,7 @@ fn test_cli_startup_memory_footprint() -> Result<(), String> {
     let baseline = estimate_memory_usage();
 
     // Spawn CLI process 3 times and measure
-    let mut peak_memory = baseline;
+    let peak_memory = baseline;
 
     for _i in 0..3 {
         let _output =
@@ -601,20 +601,4 @@ fn test_memory_cleanup_verification() -> Result<(), String> {
     );
 
     Ok(())
-}
-
-// Helper function to run CLI command
-fn run_cli_command(args: &[&str]) -> Result<CliOutput, String> {
-    let _ctx = TestContext::new()?;
-    let output = std::process::Command::new("cargo")
-        .args(&["run", "-p", "mimi-cli", "--"])
-        .args(args)
-        .output()
-        .map_err(|e| format!("Failed to execute CLI command: {}", e))?;
-
-    Ok(CliOutput {
-        exit_code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-    })
 }

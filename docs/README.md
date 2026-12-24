@@ -17,7 +17,8 @@ Comprehensive documentation for the MiMi project.
 
 ## API & performance
 
-- [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md) — default LLM backend (API key, models)
+- [OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md) — default LLM backend: local models on the GPU
+- [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md) — hosted LLM backend (API key, models)
 - [API-REFERENCE.md](./API-REFERENCE.md) — CLI, auth, WebSocket, adapters
 - [M1.6.2-BENCHMARKS.md](./M1.6.2-BENCHMARKS.md) — Criterion suites
 
@@ -30,6 +31,8 @@ Comprehensive documentation for the MiMi project.
 
 ## M2 Pandora
 
+- [DESKTOP.md](./DESKTOP.md) — the desktop app: a conversation with the model in a window
+- [MEMORY.md](./MEMORY.md) — memories: `mimi memory`, recall in prompts, measurements
 - [M2.1-NEO4J-SCHEMA.md](./M2.1-NEO4J-SCHEMA.md) — graph model, DDL, seed
 - [M3.1-DOCKER-ISOLATION.md](./M3.1-DOCKER-ISOLATION.md) — skill worker containers (Ryzu)
 - [M3.2-ODLAGUNA.md](./M3.2-ODLAGUNA.md) — watchdog & timeouts

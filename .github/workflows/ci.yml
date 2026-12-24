@@ -23,6 +23,8 @@ jobs:
     name: Test & Lint
     runs-on: ${{ matrix.os }}
     strategy:
+      # Let every OS finish: a failure on one says nothing about the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         
@@ -67,10 +69,11 @@ jobs:
         run: cargo tarpaulin --workspace --out Xml --exclude-files tests/* --timeout 300
       
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v3
+        uses: codecov/codecov-action@v7.1.1
         with:
           files: ./cobertura.xml
           flags: rust
+          token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
   security:
@@ -86,7 +89,10 @@ jobs:
         run: cargo install cargo-audit
       
       - name: Run security audit
-        run: cargo audit
+        # RUSTSEC-2026-0041 (lz4_flex 0.10): zenoh-transport pins that version and no
+        # Zenoh release has moved off it. The affected decompression code is only built
+        # with Zenoh's `transport_compression` feature, which mimi-core leaves disabled.
+        run: cargo audit --ignore RUSTSEC-2026-0041
 
   release-build:
     name: Release Build

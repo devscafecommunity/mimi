@@ -154,9 +154,8 @@ mod auth_integration_tests {
         };
 
         let result = manager.check_permission(&guest, "execute", "write");
-        match result {
-            Ok(allowed) => assert!(!allowed),
-            Err(_) => {},
+        if let Ok(allowed) = result {
+            assert!(!allowed);
         }
     }
 }

@@ -73,7 +73,7 @@ async fn test_ollama_adapter_capabilities_local() {
 
     assert!(caps.supported_models.contains(&"llama2".to_string()));
     assert!(caps.supported_models.contains(&"codellama".to_string()));
-    assert!(!caps.supports_streaming);
+    assert!(caps.supports_streaming);
     assert!(!caps.supports_caching);
     assert_eq!(caps.max_context_tokens, 4096);
 }
@@ -85,7 +85,7 @@ async fn test_ollama_adapter_capabilities_cloud() {
     let caps = adapter.capabilities().await.unwrap();
 
     assert!(caps.supported_models.contains(&"llama2".to_string()));
-    assert!(!caps.supports_streaming);
+    assert!(caps.supports_streaming);
     assert!(!caps.supports_caching);
 }
 

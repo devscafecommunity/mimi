@@ -629,7 +629,8 @@ impl CircuitBreaker {
             if let Some(time) = *last_failure {
                 if time.elapsed() >= self.timeout {
                     let mut state_guard = self.state.lock().unwrap();
-                    self.metrics.on_state_transition(CircuitState::Open, CircuitState::HalfOpen);
+                    self.metrics
+                        .on_state_transition(CircuitState::Open, CircuitState::HalfOpen);
                     *state_guard = CircuitState::HalfOpen;
                     self.metrics.record_half_open_probe();
                     return CircuitState::HalfOpen;
@@ -648,7 +649,8 @@ impl CircuitBreaker {
 
         if current_state == CircuitState::HalfOpen {
             let mut state = self.state.lock().unwrap();
-            self.metrics.on_state_transition(CircuitState::HalfOpen, CircuitState::Closed);
+            self.metrics
+                .on_state_transition(CircuitState::HalfOpen, CircuitState::Closed);
             *state = CircuitState::Closed;
 
             let mut count = self.failure_count.lock().unwrap();

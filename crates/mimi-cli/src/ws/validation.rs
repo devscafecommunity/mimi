@@ -32,7 +32,7 @@ pub fn validate_ws_execute_request(msg: &WsMessage) -> Result<(), WsError> {
     }
 
     if let Some(timeout) = msg.payload.get("timeout").and_then(Value::as_u64) {
-        if timeout < 1 || timeout > 3600 {
+        if !(1..=3600).contains(&timeout) {
             return Err(WsError::InvalidMessage(
                 "timeout must be between 1 and 3600 seconds".to_string(),
             ));
@@ -71,7 +71,7 @@ pub fn validate_ws_query_request(msg: &WsMessage) -> Result<(), WsError> {
     }
 
     if let Some(limit) = msg.payload.get("limit").and_then(Value::as_u64) {
-        if limit < 1 || limit > 1000 {
+        if !(1..=1000).contains(&limit) {
             return Err(WsError::InvalidMessage(
                 "limit must be between 1 and 1000".to_string(),
             ));

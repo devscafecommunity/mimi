@@ -1,30 +1,49 @@
-//! Interactive REPL for continuous user interaction
+//! The interactive session: a conversation with the model, plus the `mimi` commands.
 
 pub mod completion;
+pub mod conversation;
 pub mod editor;
-pub mod r#loop;
+pub mod interrupt;
+pub mod line;
+pub mod session;
 pub mod special_commands;
 
-pub use editor::ReplEditor;
-pub use r#loop::run_repl;
+use std::path::PathBuf;
+
+pub use conversation::Conversation;
+pub use editor::{Editor, Input};
+pub use interrupt::Interrupt;
+pub use line::Line;
+pub use session::run;
 pub use special_commands::SpecialCommand;
 
+/// How `mimi repl` was asked to run.
 #[derive(Debug, Clone)]
 pub struct ReplConfig {
-    pub history_file: String,
+    pub history_file: PathBuf,
     pub max_history: usize,
+    /// Neither read nor write the history file.
     pub no_history: bool,
-    pub startup_script: Option<String>,
+    /// Lines to run before the first prompt.
+    pub startup_script: Option<PathBuf>,
+    /// Complete command names with Tab.
     pub completion: bool,
+}
+
+impl ReplConfig {
+    /// `~/.mimi/repl_history`, or the same under the current directory without a home.
+    pub fn default_history_file() -> PathBuf {
+        std::env::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".mimi")
+            .join("repl_history")
+    }
 }
 
 impl Default for ReplConfig {
     fn default() -> Self {
         Self {
-            history_file: format!(
-                "{}/.mimi/repl_history",
-                std::env::var("HOME").unwrap_or_else(|_| ".".to_string())
-            ),
+            history_file: Self::default_history_file(),
             max_history: 1000,
             no_history: false,
             startup_script: None,
@@ -33,21 +52,38 @@ impl Default for ReplConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptState {
-    Default,
-    Following(u32),
-    Debug,
-    Continuation,
-}
+/// A directory for a unit test that writes files.
+///
+/// Such tests run one at a time. Saving the history narrows the umask of the whole
+/// process for a moment (rustyline does it to keep the file private), and a directory
+/// that another thread creates in that moment cannot be entered.
+#[cfg(test)]
+pub(crate) mod scratch {
+    use std::path::Path;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
 
-impl PromptState {
-    pub fn prompt_string(&self) -> String {
-        match self {
-            Self::Default => "mimi> ".to_string(),
-            Self::Following(task_id) => format!("mimi [task-{}]> ", task_id),
-            Self::Debug => "mimi [debug]> ".to_string(),
-            Self::Continuation => "... ".to_string(),
+    use tempfile::TempDir;
+
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// Removed, and the next test let in, when it goes out of scope.
+    pub(crate) struct Scratch {
+        dir: TempDir,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Scratch {
+        pub(crate) fn new() -> Self {
+            // A test that failed while it held the lock does not stop the others.
+            let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+            Self {
+                dir: tempfile::tempdir().expect("a scratch directory can be created"),
+                _alone: alone,
+            }
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            self.dir.path()
         }
     }
 }
@@ -59,19 +95,10 @@ mod tests {
     #[test]
     fn test_default_config() {
         let config = ReplConfig::default();
+
         assert_eq!(config.max_history, 1000);
         assert!(!config.no_history);
         assert!(config.completion);
-    }
-
-    #[test]
-    fn test_prompt_strings() {
-        assert_eq!(PromptState::Default.prompt_string(), "mimi> ");
-        assert_eq!(
-            PromptState::Following(123).prompt_string(),
-            "mimi [task-123]> "
-        );
-        assert_eq!(PromptState::Debug.prompt_string(), "mimi [debug]> ");
-        assert_eq!(PromptState::Continuation.prompt_string(), "... ");
+        assert!(config.history_file.ends_with(".mimi/repl_history"));
     }
 }

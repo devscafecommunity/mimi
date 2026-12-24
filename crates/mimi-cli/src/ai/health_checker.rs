@@ -84,7 +84,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_health_checker_multiple_intervals() {
-        for interval in vec![5, 10, 30, 60] {
+        for interval in [5, 10, 30, 60] {
             let checker = HealthChecker::new(interval);
             assert_eq!(checker.check_interval_secs, interval);
         }

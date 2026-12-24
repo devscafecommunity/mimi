@@ -10,9 +10,10 @@ Binary: `mimi` (`crates/mimi-cli`).
 |---------|-------------|
 | `mimi exec <TASK>` | Execute a task (priority, timeout, async flags) |
 | `mimi query <QUERY>` | Query memory/status |
+| `mimi memory {add,search,list,forget,reembed}` | What MiMi was told to remember ([details](./MEMORY.md)) |
 | `mimi config {set,get,list,reset,validate,init}` | Configuration |
 | `mimi debug {status,...}` | Diagnostics |
-| `mimi repl` | Interactive shell |
+| `mimi repl` | Interactive session: a conversation with the model, plus the commands above ([details](./M1.4.3-REPL-IMPLEMENTATION.md)) |
 
 Global flags: `-v`, `--quiet`, `--config`, `--log-level`, `--output`, `--no-color`.
 

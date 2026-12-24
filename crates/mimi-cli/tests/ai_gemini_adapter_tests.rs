@@ -26,7 +26,9 @@ async fn test_adapter_initialize_with_valid_key() {
         max_retries: 3,
     };
 
-    let result = adapter.initialize(params).await;
+    // The outcome depends on the network (the key is fake); only the adapter's
+    // identity is asserted.
+    let _outcome = adapter.initialize(params).await;
     assert_eq!(adapter.adapter_name(), "gemini");
 }
 
@@ -79,6 +81,7 @@ async fn test_ai_request_with_all_fields() {
         temperature: Some(0.7),
         max_tokens: Some(1000),
         system_context: Some("You are a programming expert.".to_string()),
+        history: Vec::new(),
     };
 
     assert_eq!(request.prompt, "What is Rust?");

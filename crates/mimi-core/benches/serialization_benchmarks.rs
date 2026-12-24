@@ -26,18 +26,12 @@ fn bench_decode(c: &mut Criterion) {
 
     for size in [64, 1024, 16 * 1024, 256 * 1024].iter() {
         let payload: Vec<u8> = vec![0xAB; *size];
-        let encoded = MessageSerializer::encode_with_version(
-            PROTOCOL_VERSION,
-            "bench-msg",
-            1,
-            &payload,
-        )
-        .expect("encode");
+        let encoded =
+            MessageSerializer::encode_with_version(PROTOCOL_VERSION, "bench-msg", 1, &payload)
+                .expect("encode");
 
         group.bench_with_input(BenchmarkId::from_parameter(size), size, |b, _| {
-            b.iter(|| {
-                MessageSerializer::decode_with_version(black_box(&encoded)).expect("decode")
-            });
+            b.iter(|| MessageSerializer::decode_with_version(black_box(&encoded)).expect("decode"));
         });
     }
     group.finish();

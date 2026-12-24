@@ -13,12 +13,12 @@ bool LRUCache::get(const std::string& key, CachedNode& node) {
     }
     
     auto node_it = it->second;
-    node = *node_it;
+    node = node_it->node;
     node.access_count++;
     node.last_accessed = std::chrono::system_clock::now().time_since_epoch().count() / 1000000;
     
     lru_list_.erase(node_it);
-    lru_list_.push_front(node);
+    lru_list_.push_front(Entry{key, node});
     cache_map_[key] = lru_list_.begin();
     
     return true;
@@ -31,13 +31,11 @@ void LRUCache::put(const std::string& key, const CachedNode& node) {
         lru_list_.erase(it->second);
     }
     
-    lru_list_.push_front(node);
+    lru_list_.push_front(Entry{key, node});
     cache_map_[key] = lru_list_.begin();
     
     if (cache_map_.size() > capacity_) {
-        auto last = lru_list_.end();
-        --last;
-        cache_map_.erase(last->id);
+        cache_map_.erase(lru_list_.back().key);
         lru_list_.pop_back();
     }
 }
@@ -50,9 +48,9 @@ void LRUCache::decay_temperature() {
     auto now = std::chrono::system_clock::now().time_since_epoch().count() / 1000000;
     const double decay_rate = 0.0001;
     
-    for (auto& node : lru_list_) {
-        uint64_t time_delta = now - node.last_accessed;
-        node.temperature *= std::exp(-decay_rate * time_delta);
+    for (auto& entry : lru_list_) {
+        uint64_t time_delta = now - entry.node.last_accessed;
+        entry.node.temperature *= std::exp(-decay_rate * time_delta);
     }
 }
 

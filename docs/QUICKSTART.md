@@ -6,7 +6,9 @@ Get the MiMi foundation stack running locally and run your first CLI commands.
 
 - Rust toolchain (stable)
 - Docker and Docker Compose
-- [Ollama Cloud](https://docs.ollama.com/cloud) API key ([create key](https://ollama.com/settings/keys)) — no local Ollama install
+- An LLM backend, either:
+  - local [Ollama](https://ollama.com/download) with `ollama pull qwen3.5:4b-q4_K_M` (default, fits an 8 GB GPU — see [OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md)), or
+  - an [Ollama Cloud](https://docs.ollama.com/cloud) API key ([create key](https://ollama.com/settings/keys))
 
 ### Arch Linux / CachyOS
 
@@ -50,7 +52,7 @@ Services:
 
 | Service | Ports | Purpose |
 |---------|-------|---------|
-| Zenoh | 7447–7449 | Message bus |
+| Zenoh | 7447 | Message bus |
 | Neo4j | 7474, 7687 | Graph memory (Pandora) |
 | Redis | 6379 | Cache |
 
@@ -69,18 +71,32 @@ cargo run -p mimi-cli -- debug adapter-test ollama
 cargo run -p mimi-cli -- repl
 ```
 
-With `OLLAMA_API_KEY` set (or a `.env` file in the project root), `query` and `exec` call Ollama Cloud directly.
+`repl` opens a conversation with the model: type a message, `.help` for the commands, `.exit` to leave ([details](./M1.4.3-REPL-IMPLEMENTATION.md)).
+
+`cargo run -p mimi-desktop` opens the same conversation in a window ([details](./DESKTOP.md)).
+
+With Neo4j running, MiMi remembers what it is told and uses it in later answers ([details](./MEMORY.md)):
+
+```bash
+cargo run -p mimi-cli -- memory add "O servidor de staging corre na porta 8443."
+cargo run -p mimi-cli -- exec "Em que porta corre o staging?"
+```
+
+`query`, `exec` and `repl` call the local Ollama server by default. With `OLLAMA_API_KEY` set (or in a `.env` file in the project root) Ollama Cloud stands in when the local server cannot answer; `OLLAMA_ENDPOINT=https://ollama.com` makes it the primary.
 
 ## 4. Configuration
 
 ```bash
-export OLLAMA_API_KEY="your_key"   # from ollama.com/settings/keys
-export OLLAMA_MODEL="gemma4:31b"
 cargo run -p mimi-cli -- config list
 cargo run -p mimi-cli -- config init development
+
+# Ollama Cloud instead of the local GPU
+export OLLAMA_API_KEY="your_key"   # from ollama.com/settings/keys
+export OLLAMA_ENDPOINT="https://ollama.com"
+export OLLAMA_MODEL="gemma4:31b"
 ```
 
-Defaults target **Ollama Cloud** (`https://ollama.com`). See [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md). Optional Gemini fallback: `GEMINI_API_KEY`.
+Defaults target **local Ollama** (`http://localhost:11434`); see [OLLAMA-LOCAL.md](./OLLAMA-LOCAL.md). Cloud: [OLLAMA-CLOUD.md](./OLLAMA-CLOUD.md). Optional Gemini fallback: `GEMINI_API_KEY`.
 
 ## 5. Tests
 
@@ -89,6 +105,18 @@ cargo test -p mimi-core
 cargo test -p mimi-cli
 cargo test -p mimi-cli --test e2e_cli_workflow
 ```
+
+CI runs these checks on every pull request, so run them before pushing:
+
+```bash
+cargo fmt -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test
+cargo audit --ignore RUSTSEC-2026-0041   # see .github/workflows/ci.yml for why
+```
+
+Tests that need a real service are ignored by default; each file's header says how to
+run it (`ai_ollama_local_live`, `zenoh_router_live`, the Docker and Neo4j integration tests).
 
 ## 6. Benchmarks
 

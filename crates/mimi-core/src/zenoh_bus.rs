@@ -1,11 +1,13 @@
 //! Zenoh message bus adapter (mock by default; real session with `zenoh-bus` feature).
 
-use anyhow::Result;
 #[cfg(feature = "zenoh-bus")]
 use anyhow::Context;
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
-use tracing::{debug, info, warn};
+#[cfg(not(feature = "zenoh-bus"))]
+use tracing::warn;
+use tracing::{debug, info};
 
 use crate::message::TaskMessage;
 use crate::state_machine::MimiState;
@@ -31,10 +33,20 @@ impl ZenohConfig {
     pub fn from_env() -> Self {
         let mode = std::env::var("ZENOH_MODE").unwrap_or_else(|_| "peer".to_string());
         let connect = std::env::var("ZENOH_CONNECT")
-            .map(|s| s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+            .map(|s| {
+                s.split(',')
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
         let listen = std::env::var("ZENOH_LISTEN")
-            .map(|s| s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+            .map(|s| {
+                s.split(',')
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
         Self {
             mode,
@@ -45,9 +57,7 @@ impl ZenohConfig {
 }
 
 pub struct ZenohBusAdapter {
-    config: ZenohConfig,
     task_key_expr: String,
-    state_key_expr: String,
     #[cfg(feature = "zenoh-bus")]
     session: Option<zenoh::Session>,
 }
@@ -70,12 +80,10 @@ impl ZenohBusAdapter {
                 mode = %config.mode,
                 "Zenoh session open (native)"
             );
-            return Ok(Self {
-                config,
+            Ok(Self {
                 task_key_expr: "mimi/tasks/**".to_string(),
-                state_key_expr: "mimi/state/**".to_string(),
                 session: Some(session),
-            });
+            })
         }
 
         #[cfg(not(feature = "zenoh-bus"))]
@@ -91,9 +99,7 @@ impl ZenohBusAdapter {
                 config.mode
             );
             Ok(Self {
-                config,
                 task_key_expr: "mimi/tasks/**".to_string(),
-                state_key_expr: "mimi/state/**".to_string(),
             })
         }
     }
@@ -180,8 +186,8 @@ impl ZenohBusAdapter {
         }
 
         debug!(
-            "Published state change (mock): {:?} -> {:?} on key: {}",
-            from_state, to_state, key
+            "Published state change (mock): {} -> {} at {} on key: {}",
+            state_msg.from_state, state_msg.to_state, state_msg.timestamp, key
         );
         Ok(())
     }
@@ -195,7 +201,10 @@ impl ZenohBusAdapter {
     pub async fn close(self) -> Result<()> {
         #[cfg(feature = "zenoh-bus")]
         if let Some(session) = self.session {
-            session.close().await.map_err(|e| anyhow::anyhow!("{}", e))?;
+            session
+                .close()
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
         }
         info!("Closing Zenoh session");
         Ok(())
@@ -212,44 +221,35 @@ async fn open_zenoh_session(config: &ZenohConfig) -> Result<zenoh::Session> {
             .insert_json5("mode", &format!("\"{}\"", config.mode))
             .map_err(|e| anyhow::anyhow!("zenoh mode: {}", e))?;
     }
-    if !config.connect.is_empty() {
-        let endpoints: Vec<String> = config
-            .connect
-            .iter()
-            .map(|e| {
-                if e.contains("://") {
-                    e.clone()
-                } else {
-                    format!("tcp/{}", e)
-                }
-            })
-            .collect();
-        let json = serde_json::to_string(&endpoints).context("connect endpoints")?;
+    for (key, endpoints) in [
+        ("connect/endpoints", &config.connect),
+        ("listen/endpoints", &config.listen),
+    ] {
+        if endpoints.is_empty() {
+            continue;
+        }
+        let locators: Vec<String> = endpoints.iter().map(|e| zenoh_endpoint(e)).collect();
+        let json = serde_json::to_string(&locators).context("zenoh endpoints")?;
         zconfig
-            .insert_json5("connect/endpoints", &json)
-            .map_err(|e| anyhow::anyhow!("zenoh connect: {}", e))?;
-    }
-    if !config.listen.is_empty() {
-        let endpoints: Vec<String> = config
-            .listen
-            .iter()
-            .map(|e| {
-                if e.contains("://") {
-                    e.clone()
-                } else {
-                    format!("tcp/{}", e)
-                }
-            })
-            .collect();
-        let json = serde_json::to_string(&endpoints).context("listen endpoints")?;
-        zconfig
-            .insert_json5("listen/endpoints", &json)
-            .map_err(|e| anyhow::anyhow!("zenoh listen: {}", e))?;
+            .insert_json5(key, &json)
+            .map_err(|e| anyhow::anyhow!("zenoh {}: {}", key, e))?;
     }
 
     zenoh::open(zconfig)
         .await
         .map_err(|e| anyhow::anyhow!("zenoh open: {}", e))
+}
+
+/// Zenoh locators are written `<protocol>/<address>`. A bare `host:port` means TCP, and
+/// the URL spelling `tcp://host:port` is accepted too.
+#[cfg(any(feature = "zenoh-bus", test))]
+fn zenoh_endpoint(raw: &str) -> String {
+    let locator = raw.trim().replacen("://", "/", 1);
+    if locator.contains('/') {
+        locator
+    } else {
+        format!("tcp/{locator}")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,13 +272,16 @@ mod tests {
     use std::time::Duration;
     use tokio::time::timeout;
 
-    #[tokio::test]
+    // Multi-thread runtime throughout: a real Zenoh session (`zenoh-bus` feature) refuses
+    // to run on Tokio's current-thread scheduler.
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_create_zenoh_adapter() {
         let result = ZenohBusAdapter::new().await;
         assert!(result.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_subscribe_receives_task() {
         let adapter = ZenohBusAdapter::new()
             .await
@@ -288,18 +291,12 @@ mod tests {
             .await
             .expect("Failed to subscribe");
 
-        match timeout(Duration::from_millis(100), rx.recv()).await {
-            Ok(None) => {
-                assert!(true);
-            },
-            Ok(Some(_)) => panic!("Unexpected task received"),
-            Err(_) => {
-                assert!(true);
-            },
-        }
+        // A closed channel or a timeout are both fine; a delivered task is not.
+        let received = timeout(Duration::from_millis(100), rx.recv()).await;
+        assert!(!matches!(received, Ok(Some(_))), "Unexpected task received");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_publish_state_change() {
         let adapter = ZenohBusAdapter::new()
             .await
@@ -316,13 +313,28 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_publish_task_timeout() {
         let adapter = ZenohBusAdapter::new().await.expect("adapter");
-        let result = adapter
-            .publish_task_timeout("task-42", Some("cid-9"))
-            .await;
+        let result = adapter.publish_task_timeout("task-42", Some("cid-9")).await;
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_zenoh_endpoint_normalization() {
+        let cases = [
+            ("127.0.0.1:7447", "tcp/127.0.0.1:7447"),
+            ("zenoh:7447", "tcp/zenoh:7447"),
+            ("[::1]:7447", "tcp/[::1]:7447"),
+            ("tcp/127.0.0.1:7447", "tcp/127.0.0.1:7447"),
+            ("udp/224.0.0.224:7446", "udp/224.0.0.224:7446"),
+            ("tcp://zenoh:7447", "tcp/zenoh:7447"),
+            (" tls/router.example:7447 ", "tls/router.example:7447"),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(zenoh_endpoint(raw), expected, "input {raw:?}");
+        }
     }
 
     #[test]

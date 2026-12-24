@@ -3,16 +3,14 @@ use crate::ai::performance::PerformanceMetrics;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+/// Latency metrics and the adaptive timeout derived from them, for one adapter.
+type AdapterStats = (
+    Arc<RwLock<PerformanceMetrics>>,
+    Arc<RwLock<AdaptiveTimeout>>,
+);
+
 pub struct PerformanceTracker {
-    adapters: RwLock<
-        HashMap<
-            String,
-            (
-                Arc<RwLock<PerformanceMetrics>>,
-                Arc<RwLock<AdaptiveTimeout>>,
-            ),
-        >,
-    >,
+    adapters: RwLock<HashMap<String, AdapterStats>>,
 }
 
 #[derive(Clone, Debug)]
@@ -175,7 +173,7 @@ impl PerformanceTracker {
     pub fn update_all_timeouts(&self) -> Result<(), String> {
         let adapters = self.adapters.read().unwrap();
 
-        for (_, (metrics, timeout)) in adapters.iter() {
+        for (metrics, timeout) in adapters.values() {
             let m = metrics.read().unwrap();
             let mut t = timeout.write().unwrap();
             t.adjust_based_on_metrics(&m);

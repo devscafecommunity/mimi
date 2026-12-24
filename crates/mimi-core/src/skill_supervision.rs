@@ -29,8 +29,7 @@ where
     Fut: std::future::Future<Output = Result<T>>,
 {
     watchdog.register_task_with_container(task_id, timeout, container_id.clone());
-    crate::odlaguna_supervisor::mirror_register_if_active(task_id, timeout, container_id)
-        .await;
+    crate::odlaguna_supervisor::mirror_register_if_active(task_id, timeout, container_id).await;
 
     match tokio::time::timeout(timeout, operation()).await {
         Ok(Ok(value)) => {
@@ -75,11 +74,7 @@ pub async fn run_bollard_skill_supervised(
         timeout,
         Some(container_id.clone()),
         ctx,
-        || async {
-            rt.finish_skill_container(&container_id, &request)
-                .await
-                .map_err(anyhow::Error::from)
-        },
+        || async { rt.finish_skill_container(&container_id, &request).await },
     )
     .await
 }
@@ -119,7 +114,7 @@ pub async fn kill_containers_for_expired(expired: &[ExpiredTask]) -> Result<usiz
                 }
             }
         }
-        return Ok(killed);
+        Ok(killed)
     }
 
     #[cfg(not(feature = "docker-kill"))]
@@ -137,6 +132,13 @@ pub async fn kill_containers_for_expired(expired: &[ExpiredTask]) -> Result<usiz
         }
         Ok(0)
     }
+}
+
+pub fn expired_container_ids(expired: &[ExpiredTask]) -> Vec<String> {
+    expired
+        .iter()
+        .filter_map(|t| t.container_id.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -164,20 +166,9 @@ mod tests {
     #[tokio::test]
     async fn intervene_reports_container_without_docker_kill() {
         let mut wd = OdlagunaWatchdog::new();
-        wd.register_task_with_container(
-            "t-exp",
-            Duration::from_millis(1),
-            Some("cid-123".into()),
-        );
+        wd.register_task_with_container("t-exp", Duration::from_millis(1), Some("cid-123".into()));
         std::thread::sleep(Duration::from_millis(5));
         let killed = intervene_expired_containers(&mut wd).await.expect("ok");
         assert_eq!(killed, 0);
     }
-}
-
-pub fn expired_container_ids(expired: &[ExpiredTask]) -> Vec<String> {
-    expired
-        .iter()
-        .filter_map(|t| t.container_id.clone())
-        .collect()
 }

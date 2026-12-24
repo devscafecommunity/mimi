@@ -162,6 +162,14 @@ pub enum Commands {
         /// Results until date (ISO 8601)
         #[arg(long)]
         to: Option<String>,
+
+        /// Print the answer while it is generated (default on a terminal; text output only)
+        #[arg(long, conflicts_with = "no_stream")]
+        stream: bool,
+
+        /// Print the answer only once it is complete
+        #[arg(long)]
+        no_stream: bool,
     },
 
     /// Manage configuration
@@ -174,6 +182,12 @@ pub enum Commands {
     Debug {
         #[command(subcommand)]
         subcommand: DebugSubcommand,
+    },
+
+    /// What MiMi was told to remember (kept in Neo4j, found by meaning)
+    Memory {
+        #[command(subcommand)]
+        subcommand: MemorySubcommand,
     },
 
     /// Long-running daemon (Pandora flush + Odlaguna supervisor loop)
@@ -197,9 +211,13 @@ pub enum Commands {
         #[arg(long)]
         startup_script: Option<PathBuf>,
 
-        /// Enable command completion
-        #[arg(long)]
+        /// Complete command names with Tab (the default)
+        #[arg(long, conflicts_with = "no_completion")]
         completion: bool,
+
+        /// Do not complete command names with Tab
+        #[arg(long)]
+        no_completion: bool,
     },
 
     /// Show version information
@@ -216,6 +234,43 @@ pub enum Commands {
         #[arg(long)]
         full: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MemorySubcommand {
+    /// Remember a text
+    Add {
+        /// What to remember, as one argument
+        #[arg(value_name = "TEXT")]
+        text: String,
+    },
+
+    /// Show the memories closest in meaning to a question
+    Search {
+        #[arg(value_name = "QUESTION")]
+        question: String,
+
+        /// How many memories to show at most
+        #[arg(short, long, default_value = "5")]
+        limit: usize,
+    },
+
+    /// List the memories, newest first
+    List {
+        /// How many memories to show at most
+        #[arg(short, long, default_value = "20")]
+        limit: usize,
+    },
+
+    /// Forget one memory
+    Forget {
+        /// The id shown by `add`, `search` and `list`
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+
+    /// Embed every memory again, after changing the embedding model
+    Reembed,
 }
 
 #[derive(Subcommand, Debug)]

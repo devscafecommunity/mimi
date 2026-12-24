@@ -1,9 +1,17 @@
 use crate::ai::{
-    adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_config,
+    adapter_to_cli, invoke_ai_with_fallback, invoke_prompt, resolve_adapter_chain,
+    resolve_adapter_config, stream_ai_with_fallback, AdapterConfig, AdapterError, AdapterFactory,
+    AdapterResult, AiRequest, AiResponse,
 };
+use std::io::{IsTerminal, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::cli::error::{CliError, CliResult, EXIT_SUCCESS};
+use crate::cli::{Commands, Formatter, GlobalOpts, OutputFormat, Priority};
+use crate::config::ConfigLoader;
+use crate::memory::{self, RecallSettings};
+use crate::repl::ReplConfig;
 use mimi_core::{
     circuit_breakers, connect_zenoh_if_requested, flush_with_retry, intervention_context,
     odlaguna_deadline, pandora_context_with_fallback, run_daemon, run_isolated_skill_supervised,
@@ -11,15 +19,76 @@ use mimi_core::{
     IsolatedSkillPayload, OdlagunaWatchdog, PandoraClient, PriscillaAdvisor, PriscillaConfig,
     TaskDraftMessage,
 };
-use uuid::Uuid;
-use crate::cli::error::{CliError, CliResult, EXIT_SUCCESS};
-use crate::cli::{Commands, Formatter, GlobalOpts, OutputFormat, Priority};
-use crate::config::ConfigLoader;
 use tracing::info;
+use uuid::Uuid;
 
 pub struct CommandHandler {
     global_opts: GlobalOpts,
     formatter: Formatter,
+}
+
+/// What `--stream` / `--no-stream` ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamChoice {
+    /// Neither flag: stream when a person is watching.
+    Auto,
+    Always,
+    Never,
+}
+
+impl StreamChoice {
+    fn from_flags(stream: bool, no_stream: bool) -> Self {
+        match (stream, no_stream) {
+            (true, _) => Self::Always,
+            (_, true) => Self::Never,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Whether the answer is printed while it is generated. JSON and YAML are single
+    /// documents, so they always wait for the complete answer.
+    fn streams(self, output: OutputFormat, stdout_is_terminal: bool) -> bool {
+        let wanted = match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Auto => stdout_is_terminal,
+        };
+        wanted && matches!(output, OutputFormat::Text)
+    }
+}
+
+/// One line of `debug adapter-test`. Embeddings are optional, so their absence is
+/// reported and does not fail the test of the adapter.
+fn embedding_report(outcome: &AdapterResult<Vec<Vec<f32>>>) -> String {
+    match outcome {
+        Ok(vectors) => format!(
+            "Embeddings OK: {} dimensions",
+            vectors.first().map_or(0, Vec::len)
+        ),
+        Err(error) => format!("Embeddings unavailable: {error}"),
+    }
+}
+
+/// An answer written to stdout piece by piece.
+#[derive(Default)]
+struct LiveAnswer {
+    started: bool,
+}
+
+impl LiveAnswer {
+    fn write(&mut self, text: &str) {
+        self.started = true;
+        print!("{text}");
+        // Nothing useful can be done about a closed stdout in the middle of an answer.
+        let _ = std::io::stdout().flush();
+    }
+
+    /// Ends the line the pieces were written on.
+    fn finish(&self) {
+        if self.started {
+            println!();
+        }
+    }
 }
 
 impl CommandHandler {
@@ -52,8 +121,14 @@ impl CommandHandler {
                 filter,
                 include_context,
                 limit,
+                stream,
+                no_stream,
                 ..
-            }) => self.handle_query(&query, filter, include_context, limit).await,
+            }) => {
+                let streaming = StreamChoice::from_flags(stream, no_stream);
+                self.handle_query(&query, filter, include_context, limit, streaming)
+                    .await
+            },
 
             Some(Commands::Config { subcommand }) => {
                 use crate::cli::commands::ConfigSubcommand;
@@ -101,21 +176,42 @@ impl CommandHandler {
                         skill_id,
                         with_patterns,
                         pattern_window,
-                    } => self
-                        .handle_debug_priscilla_critique(
+                    } => {
+                        self.handle_debug_priscilla_critique(
                             &text,
                             tokens,
                             skill_id,
                             with_patterns,
                             pattern_window,
                         )
-                        .await,
+                        .await
+                    },
                 }
+            },
+
+            Some(Commands::Memory { subcommand }) => {
+                crate::cli::memory_commands::run(self, subcommand).await
             },
 
             Some(Commands::Daemon) => self.handle_daemon().await,
 
-            Some(Commands::Repl { .. }) => self.handle_repl().await,
+            Some(Commands::Repl {
+                history_file,
+                max_history,
+                no_history,
+                startup_script,
+                no_completion,
+                ..
+            }) => {
+                let config = ReplConfig {
+                    history_file: history_file.unwrap_or_else(ReplConfig::default_history_file),
+                    max_history,
+                    no_history,
+                    startup_script,
+                    completion: !no_completion,
+                };
+                crate::repl::run(self, config).await
+            },
 
             Some(Commands::Version { json, short, .. }) => self.handle_version(json, short).await,
 
@@ -151,8 +247,7 @@ impl CommandHandler {
             return Ok(EXIT_SUCCESS);
         }
 
-        let file_config = ConfigLoader::load(self.global_opts.config.clone())?;
-        let adapter_config = resolve_adapter_config(&file_config).map_err(adapter_to_cli)?;
+        let adapters = self.adapter_chain()?;
 
         let task_id = Uuid::new_v4().to_string();
         let timeout_dur = Duration::from_secs(timeout_secs.max(1) as u64);
@@ -183,18 +278,22 @@ impl CommandHandler {
             || async {
                 let context_bundle =
                     pandora_context_with_fallback(&breakers.pandora, &pandora, task, 10, 2).await;
+                let remembered =
+                    memory::for_prompt(&pandora, &adapters, task, RecallSettings::from_env()).await;
 
-                let system_context = context_bundle.as_ref().map(|b| b.prompt_block.clone());
+                let system_context = memory::joined([
+                    context_bundle.as_ref().map(|b| b.prompt_block.clone()),
+                    remembered,
+                ]);
 
-                let response = invoke_ai_with_fallback(
-                    &breakers.ai,
-                    &file_config,
-                    &adapter_config,
-                    task,
+                // Kept as an `AdapterError` so the exit code can tell failures apart.
+                let request = AiRequest {
                     system_context,
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                    ..AiRequest::new(task)
+                };
+                let response = invoke_ai_with_fallback(&breakers.ai, &adapters, request)
+                    .await
+                    .map_err(anyhow::Error::new)?;
 
                 let _ = flush_with_retry(pandora.as_ref(), 2).await;
 
@@ -218,7 +317,10 @@ impl CommandHandler {
                 format!("task exceeded Odlaguna deadline ({}s)", timeout_secs),
             )),
             Err(mimi_core::OdlagunaDeadlineError::Operation(e)) => {
-                Err(CliError::ExecutionError(e.to_string()))
+                Err(match e.downcast::<AdapterError>() {
+                    Ok(adapter_error) => adapter_to_cli(adapter_error),
+                    Err(other) => CliError::ExecutionError(other.to_string()),
+                })
             },
         }
     }
@@ -229,15 +331,14 @@ impl CommandHandler {
         _filter: Option<String>,
         include_context: bool,
         limit: u32,
+        streaming: StreamChoice,
     ) -> CliResult<i32> {
         info!("Querying: {} (include_context={})", query, include_context);
 
-        let file_config = ConfigLoader::load(self.global_opts.config.clone())?;
-        let adapter_config = resolve_adapter_config(&file_config).map_err(adapter_to_cli)?;
-
+        let adapters = self.adapter_chain()?;
         let breakers = circuit_breakers();
 
-        let (context_bundle, pandora) = if include_context {
+        let (context_bundle, remembered, pandora) = if include_context {
             let pandora = PandoraClient::new()
                 .await
                 .map_err(|e| CliError::ExecutionError(e.to_string()))?;
@@ -249,36 +350,98 @@ impl CommandHandler {
                 2,
             )
             .await;
-            (bundle, Some(pandora))
+            let remembered =
+                memory::for_prompt(&pandora, &adapters, query, RecallSettings::from_env()).await;
+            (bundle, remembered, Some(pandora))
         } else {
-            (None, None)
+            (None, None, None)
         };
 
-        let system_context = context_bundle.as_ref().map(|b| b.prompt_block.clone());
-
-        let response = invoke_ai_with_fallback(
-            &breakers.ai,
-            &file_config,
-            &adapter_config,
-            query,
-            system_context,
-        )
-        .await
-        .map_err(adapter_to_cli)?;
+        let request = AiRequest {
+            system_context: memory::joined([
+                context_bundle.as_ref().map(|b| b.prompt_block.clone()),
+                remembered,
+            ]),
+            ..AiRequest::new(query)
+        };
+        let live = streaming.streams(self.global_opts.output, std::io::stdout().is_terminal());
+        self.answer(&adapters, request, live, context_bundle.as_ref())
+            .await?;
 
         if let Some(pandora) = pandora {
             let _ = flush_with_retry(&pandora, 2).await;
         }
-
-        circuit_breakers().check_alerts();
-
-        self.print_adapter_response(&response, context_bundle.as_ref())?;
         Ok(EXIT_SUCCESS)
+    }
+
+    /// The adapters to ask, in order, as the configuration and the environment say now.
+    pub(crate) fn adapter_chain(&self) -> CliResult<Vec<AdapterConfig>> {
+        let file_config = ConfigLoader::load(self.global_opts.config.clone())?;
+        resolve_adapter_chain(&file_config).map_err(adapter_to_cli)
+    }
+
+    /// Whether the service behind `adapter` answers at all.
+    pub(crate) async fn adapter_health(adapter: &AdapterConfig) -> AdapterResult<()> {
+        let shared = AdapterFactory::create(adapter).await?;
+        let guard = shared.lock().await;
+        guard.health_check().await
+    }
+
+    pub(crate) fn formatter(&self) -> &Formatter {
+        &self.formatter
+    }
+
+    pub(crate) fn output(&self) -> OutputFormat {
+        self.global_opts.output
+    }
+
+    /// One turn of a conversation: the answer is printed while it is written, unless
+    /// the output format is a document.
+    pub(crate) async fn converse(
+        &self,
+        adapters: &[AdapterConfig],
+        request: AiRequest,
+    ) -> CliResult<AiResponse> {
+        let live = StreamChoice::Always.streams(self.global_opts.output, true);
+        self.answer(adapters, request, live, None).await
+    }
+
+    /// Asks the adapters and prints the answer: piece by piece when `live`, whole and
+    /// in the output format otherwise.
+    async fn answer(
+        &self,
+        adapters: &[AdapterConfig],
+        request: AiRequest,
+        live: bool,
+        context: Option<&mimi_core::ContextBundle>,
+    ) -> CliResult<AiResponse> {
+        let breakers = circuit_breakers();
+
+        let mut live = live.then(LiveAnswer::default);
+        let outcome = match live.as_mut() {
+            Some(live) => {
+                let mut on_text = |text: &str| live.write(text);
+                stream_ai_with_fallback(&breakers.ai, adapters, request, &mut on_text).await
+            },
+            None => invoke_ai_with_fallback(&breakers.ai, adapters, request).await,
+        };
+        if let Some(live) = &live {
+            live.finish();
+        }
+        let response = outcome.map_err(adapter_to_cli)?;
+
+        breakers.check_alerts();
+
+        // A live answer is already on the screen.
+        if live.is_none() {
+            self.print_adapter_response(&response, context)?;
+        }
+        Ok(response)
     }
 
     fn print_adapter_response(
         &self,
-        response: &crate::ai::adapter::AiResponse,
+        response: &AiResponse,
         context: Option<&mimi_core::ContextBundle>,
     ) -> CliResult<()> {
         match self.global_opts.output {
@@ -298,9 +461,12 @@ impl CommandHandler {
                         "expanded": bundle.expanded,
                     });
                 }
-                println!("{}", serde_json::to_string_pretty(&payload).map_err(|e| {
-                    CliError::UnknownError(format!("failed to encode JSON: {}", e))
-                })?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).map_err(|e| {
+                        CliError::UnknownError(format!("failed to encode JSON: {}", e))
+                    })?
+                );
             },
             OutputFormat::Yaml => {
                 println!("content: {}", response.content);
@@ -317,7 +483,7 @@ impl CommandHandler {
 
     async fn handle_config_list(&self) -> CliResult<i32> {
         let config = ConfigLoader::load(self.global_opts.config.clone())?;
-        let pairs = vec![
+        let pairs = [
             ("adapter.default", &config.adapter.default),
             ("bus.url", &config.bus.url),
             ("log.level", &config.log.level),
@@ -491,7 +657,7 @@ impl CommandHandler {
         adapter_config.adapter_type = adapter.to_string();
         adapter_config.validate().map_err(adapter_to_cli)?;
 
-        let shared = crate::ai::AdapterFactory::create(&adapter_config)
+        let shared = AdapterFactory::create(&adapter_config)
             .await
             .map_err(adapter_to_cli)?;
         {
@@ -499,23 +665,21 @@ impl CommandHandler {
             guard.health_check().await.map_err(adapter_to_cli)?;
         }
 
-        let response = invoke_prompt(
-            &adapter_config,
-            "Respond with exactly one word: ready",
-        )
-        .await
-        .map_err(adapter_to_cli)?;
+        let response = invoke_prompt(&adapter_config, "Respond with exactly one word: ready")
+            .await
+            .map_err(adapter_to_cli)?;
 
         println!(
             "{}",
             self.formatter.format_success(&format!(
                 "Adapter '{}' OK — model {} ({} tokens)",
-                adapter,
-                response.model,
-                response.tokens_used
+                adapter, response.model, response.tokens_used
             ))
         );
         println!("{}", response.content);
+
+        let embedding = shared.lock().await.embed(&["ready".to_string()]).await;
+        println!("{}", embedding_report(&embedding));
         Ok(EXIT_SUCCESS)
     }
 
@@ -582,8 +746,9 @@ impl CommandHandler {
         let zenoh_bus = connect_zenoh_if_requested()
             .await
             .map_err(|e| CliError::ExecutionError(e.to_string()))?;
-        let _odlaguna_supervisor = start_scoped_odlaguna_supervisor(pandora.clone(), zenoh_bus.clone())
-            .map_err(|e| CliError::ExecutionError(e.to_string()))?;
+        let _odlaguna_supervisor =
+            start_scoped_odlaguna_supervisor(pandora.clone(), zenoh_bus.clone())
+                .map_err(|e| CliError::ExecutionError(e.to_string()))?;
         let intervention = intervention_context(pandora.as_ref(), zenoh_bus.as_deref());
 
         let spec = IsolatedSkillPayload {
@@ -594,15 +759,10 @@ impl CommandHandler {
             network_isolated: true,
         };
 
-        let result = run_isolated_skill_supervised(
-            &mut watchdog,
-            &task_id,
-            spec,
-            timeout,
-            intervention,
-        )
-            .await
-            .map_err(|e| CliError::ExecutionError(e.to_string()))?;
+        let result =
+            run_isolated_skill_supervised(&mut watchdog, &task_id, spec, timeout, intervention)
+                .await
+                .map_err(|e| CliError::ExecutionError(e.to_string()))?;
 
         skill_run_succeeded(&result).map_err(|e| CliError::ExecutionError(e.to_string()))?;
 
@@ -621,8 +781,7 @@ impl CommandHandler {
                     "{}",
                     self.formatter.format_success(&format!(
                         "Skill run ok (container_id={}, exit={:?})",
-                        result.container_id,
-                        result.exit_code
+                        result.container_id, result.exit_code
                     ))
                 );
                 if !result.logs.is_empty() {
@@ -631,14 +790,6 @@ impl CommandHandler {
             },
         }
 
-        Ok(EXIT_SUCCESS)
-    }
-
-    async fn handle_repl(&self) -> CliResult<i32> {
-        println!(
-            "{}",
-            self.formatter.format_success("Starting REPL mode (M1.4.3)")
-        );
         Ok(EXIT_SUCCESS)
     }
 
@@ -651,7 +802,7 @@ impl CommandHandler {
                 "build_date": env!("CARGO_PKG_VERSION"),
                 "channel": "stable",
             });
-            println!("{}", version_json.to_string());
+            println!("{}", version_json);
         } else {
             println!("MiMi CLI v{}", env!("CARGO_PKG_VERSION"));
             println!("Build: 2026-04-17 13:45:23 UTC");
@@ -703,9 +854,7 @@ impl CommandHandler {
                     "{}",
                     self.formatter.format_success(&format!(
                         "Priscilla critique for task {} (necessity={:.2}, cost={:.2})",
-                        critique.task_id,
-                        critique.necessity_score,
-                        critique.cost_score
+                        critique.task_id, critique.necessity_score, critique.cost_score
                     ))
                 );
                 if !critique.concerns.is_empty() {
@@ -724,5 +873,55 @@ impl CommandHandler {
         }
 
         Ok(EXIT_SUCCESS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_embedding_report_gives_the_size_or_the_reason() {
+        let found = embedding_report(&Ok(vec![vec![0.0; 768]]));
+        assert_eq!(found, "Embeddings OK: 768 dimensions");
+
+        let missing = embedding_report(&Err(AdapterError::Unsupported {
+            adapter: "gemini".to_string(),
+            feature: "embeddings",
+        }));
+        assert_eq!(
+            missing,
+            "Embeddings unavailable: gemini does not support embeddings"
+        );
+    }
+
+    #[test]
+    fn test_flags_decide_the_stream_choice() {
+        assert_eq!(StreamChoice::from_flags(false, false), StreamChoice::Auto);
+        assert_eq!(StreamChoice::from_flags(true, false), StreamChoice::Always);
+        assert_eq!(StreamChoice::from_flags(false, true), StreamChoice::Never);
+    }
+
+    #[test]
+    fn test_only_text_output_streams_and_by_default_only_to_a_terminal() {
+        let terminal = true;
+        let pipe = false;
+        let cases = [
+            (StreamChoice::Auto, OutputFormat::Text, terminal, true),
+            (StreamChoice::Auto, OutputFormat::Text, pipe, false),
+            (StreamChoice::Always, OutputFormat::Text, pipe, true),
+            (StreamChoice::Never, OutputFormat::Text, terminal, false),
+            (StreamChoice::Always, OutputFormat::Json, terminal, false),
+            (StreamChoice::Always, OutputFormat::Yaml, terminal, false),
+            (StreamChoice::Auto, OutputFormat::Json, terminal, false),
+        ];
+
+        for (choice, output, stdout_is_terminal, expected) in cases {
+            assert_eq!(
+                choice.streams(output, stdout_is_terminal),
+                expected,
+                "{choice:?}, {output:?}, terminal: {stdout_is_terminal}"
+            );
+        }
     }
 }

@@ -77,7 +77,6 @@ compile_commands.json
 # Rust build artifacts
 /target/
 target/
-Cargo.lock
 **/*.rs.bk
 
 # IDE and Editor files for Rust projects
@@ -267,7 +266,8 @@ Thumbs.db
 node_modules/
 package-lock.json
 yarn.lock
-.cargo/
+.cargo/*
+!.cargo/config.toml
 
 # Logs
 logs/

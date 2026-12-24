@@ -48,5 +48,9 @@ fn bench_task_queue_throughput(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_state_transitions, bench_task_queue_throughput);
+criterion_group!(
+    benches,
+    bench_state_transitions,
+    bench_task_queue_throughput
+);
 criterion_main!(benches);

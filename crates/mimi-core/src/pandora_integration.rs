@@ -12,9 +12,11 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::intervention_setup::{connect_zenoh_if_requested, intervention_context};
-use crate::pandora_client::{ContextBundle, PandoraClient};
 use crate::odlaguna::OdlagunaWatchdog;
-use crate::skill_executor::{run_isolated_skill_supervised, skill_run_succeeded, IsolatedSkillPayload};
+use crate::pandora_client::{ContextBundle, PandoraClient};
+use crate::skill_executor::{
+    run_isolated_skill_supervised, skill_run_succeeded, IsolatedSkillPayload,
+};
 use crate::skill_supervision::odlaguna_deadline;
 use crate::state_machine::{MimiState, StateManager, Task};
 
@@ -75,7 +77,9 @@ pub async fn fetch_task_context(
     limit: usize,
     max_hops: u32,
 ) -> Result<ContextBundle> {
-    pandora.resolve_context_for_query(intent, limit, max_hops).await
+    pandora
+        .resolve_context_for_query(intent, limit, max_hops)
+        .await
 }
 
 /// Record skill/task outcome in the heatmap + graph (M2.6.1).
@@ -115,7 +119,11 @@ pub async fn flush_with_retry(pandora: &PandoraClient, max_attempts: u32) -> Res
             },
             Err(e) => {
                 last_err = Some(e);
-                warn!("Pandora flush attempt {} failed: {}", attempt, last_err.as_ref().unwrap());
+                warn!(
+                    "Pandora flush attempt {} failed: {}",
+                    attempt,
+                    last_err.as_ref().unwrap()
+                );
                 tokio::time::sleep(Duration::from_millis(200 * attempt as u64)).await;
             },
         }
@@ -183,10 +191,7 @@ impl PandoraFlushLoop {
 }
 
 /// Save + restore orchestrator snapshot (M2 state persistence acceptance).
-pub async fn checkpoint_mimi_state(
-    pandora: &PandoraClient,
-    state: &StateManager,
-) -> Result<()> {
+pub async fn checkpoint_mimi_state(pandora: &PandoraClient, state: &StateManager) -> Result<()> {
     pandora.save_mimi_checkpoint(state).await
 }
 
@@ -305,9 +310,8 @@ mod tests {
             "image": "mimi-worker:latest",
             "command": ["echo", "m3"],
         });
-        let task = Task::new(TaskType::Execute, "isolated skill").with_payload(
-            serde_json::to_vec(&payload).expect("json"),
-        );
+        let task = Task::new(TaskType::Execute, "isolated skill")
+            .with_payload(serde_json::to_vec(&payload).expect("json"));
 
         let summary = execute_task_with_context(&state, &pandora, task)
             .await

@@ -21,11 +21,7 @@ fn bench_zenoh_adapter(c: &mut Criterion) {
             rt.block_on(async {
                 let adapter = ZenohBusAdapter::new().await.expect("adapter");
                 adapter
-                    .publish_state_change(
-                        MimiState::Idle,
-                        MimiState::Listening,
-                        Utc::now(),
-                    )
+                    .publish_state_change(MimiState::Idle, MimiState::Listening, Utc::now())
                     .await
                     .expect("publish");
             });

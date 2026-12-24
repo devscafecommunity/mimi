@@ -1,3 +1,4 @@
+use super::AuthError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -26,13 +27,17 @@ impl Role {
             Role::Guest => "guest",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Option<Self> {
+impl std::str::FromStr for Role {
+    type Err = AuthError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "admin" => Some(Role::Admin),
-            "user" => Some(Role::User),
-            "guest" => Some(Role::Guest),
-            _ => None,
+            "admin" => Ok(Role::Admin),
+            "user" => Ok(Role::User),
+            "guest" => Ok(Role::Guest),
+            unknown => Err(AuthError::RoleNotFound(unknown.to_string())),
         }
     }
 }
@@ -71,5 +76,28 @@ impl Policy {
             .roles
             .iter()
             .any(|role| self.allowed_roles.contains(role))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_names_round_trip() {
+        for role in [Role::Admin, Role::User, Role::Guest] {
+            assert_eq!(role.as_str().parse::<Role>().unwrap(), role);
+        }
+    }
+
+    #[test]
+    fn unknown_role_names_are_rejected() {
+        for name in ["root", "Admin", "", " user"] {
+            let error = name.parse::<Role>().unwrap_err();
+            assert!(
+                matches!(error, AuthError::RoleNotFound(ref rejected) if rejected == name),
+                "{name:?}: {error}"
+            );
+        }
     }
 }

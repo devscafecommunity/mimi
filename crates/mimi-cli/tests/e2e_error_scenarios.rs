@@ -119,6 +119,7 @@ async fn test_adapter_unavailable_returns_error() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best_adapter = registry.get_best_available().await.unwrap();
@@ -151,6 +152,7 @@ async fn test_adapter_fallback_on_primary_failure() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -176,6 +178,7 @@ async fn test_slow_adapter_eventually_responds() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let start = std::time::Instant::now();
@@ -204,6 +207,7 @@ async fn test_retry_recovers_from_temporary_failure() {
         temperature: None,
         max_tokens: None,
         system_context: None,
+        history: Vec::new(),
     };
 
     let best = registry.get_best_available().await.unwrap();
@@ -254,6 +258,7 @@ async fn test_concurrent_failures_handled() {
                 temperature: None,
                 max_tokens: None,
                 system_context: None,
+                history: Vec::new(),
             };
 
             let best = reg.get_best_available().await?;
@@ -265,9 +270,8 @@ async fn test_concurrent_failures_handled() {
 
     let mut error_count = 0;
     for handle in handles {
-        match handle.await {
-            Ok(Err(_)) => error_count += 1,
-            _ => {},
+        if let Ok(Err(_)) = handle.await {
+            error_count += 1;
         }
     }
 

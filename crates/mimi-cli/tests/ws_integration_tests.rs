@@ -172,7 +172,7 @@ mod ws_tests {
         let events =
             streaming::create_progress_stream("msg-1".to_string(), "execute".to_string(), 4);
 
-        assert!(events.len() > 0);
+        assert!(!events.is_empty());
         assert_eq!(events[0].event_type, "start");
         assert!(events.iter().any(|e| e.event_type == "progress"));
     }

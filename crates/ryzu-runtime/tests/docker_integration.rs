@@ -3,9 +3,7 @@
 
 #[cfg(feature = "docker")]
 mod docker_tests {
-    use ryzu_runtime::{
-        BollardSkillRuntime, ResourceLimits, SkillRunRequest, SkillRunStatus, SkillRuntime,
-    };
+    use ryzu_runtime::{BollardSkillRuntime, ResourceLimits, SkillRunRequest, SkillRunStatus};
 
     fn docker_integration_enabled() -> bool {
         std::env::var("DOCKER_INTEGRATION")
@@ -31,7 +29,8 @@ mod docker_tests {
                 command: vec![
                     "sh".into(),
                     "-c".into(),
-                    "curl -sf --max-time 2 https://1.1.1.1 >/dev/null 2>&1; echo CURL_FAILED=$?".into(),
+                    "curl -sf --max-time 2 https://1.1.1.1 >/dev/null 2>&1; echo CURL_FAILED=$?"
+                        .into(),
                 ],
                 limits: ResourceLimits::skill_default(),
                 network_isolated: true,
@@ -42,7 +41,7 @@ mod docker_tests {
             .expect("run");
 
         assert!(
-            result.logs.contains("CURL_FAILED=0") == false,
+            !result.logs.contains("CURL_FAILED=0"),
             "expected curl to fail under network_mode=none, logs={}",
             result.logs
         );

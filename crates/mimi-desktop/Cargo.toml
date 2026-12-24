@@ -1,0 +1,24 @@
+[package]
+name = "mimi-desktop"
+description = "The MiMi desktop app: a conversation with the model in a window"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mimi-desktop"
+path = "src/main.rs"
+
+[dependencies]
+mimi-cli = { path = "../mimi-cli" }
+mimi-core = { path = "../mimi-core" }
+iced.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+dotenvy = "0.15"
+
+[dev-dependencies]
+iced_test.workspace = true
+serde_json.workspace = true
