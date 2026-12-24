@@ -114,7 +114,7 @@ there the answer is only guaranteed to be JSON.
 
 | Exit code | Meaning | Typical message |
 |-----------|---------|-----------------|
-| 4 | The server could not be reached, timed out or is rate limiting | `cannot reach Ollama at http://localhost:11434 (Connection refused …)` |
+| 4 | The server could not be reached, timed out, is rate limiting, or answered with an error | `cannot reach Ollama at http://localhost:11434 (Connection refused …)` |
 | 5 | The API key was rejected | `ERROR [E_AUTH]: …` |
 | 6 | The model is not there | `model '…' is not available: run ollama pull …` |
 | 1 | Several adapters were tried and all failed | `all adapters failed: ollama (…): …; gemini: …` |
