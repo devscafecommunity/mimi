@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use crate::cli::commands::MemorySubcommand;
 use crate::cli::error::{CliError, CliResult, EXIT_SUCCESS};
 use crate::cli::{CommandHandler, OutputFormat};
-use crate::memory::{AdapterEmbedder, LongTermMemory, MemoryFailure};
+use crate::memory::{AdapterEmbedder, Embedder, LongTermMemory, MemoryFailure};
 
 /// `search` ranks every memory: it is asked what is closest, whatever the distance.
 const ANY_SIMILARITY: f64 = -1.0;
@@ -28,26 +28,39 @@ pub(crate) async fn run(handler: &CommandHandler, command: MemorySubcommand) -> 
     if !pandora.is_neo4j_connected() {
         return Err(MemoryFailure::NoGraph(pandora.neo4j_uri().to_string()).into());
     }
-    let embedder = AdapterEmbedder::from_chain(&adapters).ok_or(MemoryFailure::NoEmbedder)?;
-    let memory = LongTermMemory::new(&pandora, &embedder);
+    // Listing and forgetting compare nothing, so they work without an embedding model.
+    let embedder = || AdapterEmbedder::from_chain(&adapters).ok_or(MemoryFailure::NoEmbedder);
 
     let report = match command {
-        MemorySubcommand::Add { text } => remembered(memory.remember(&text).await?),
+        MemorySubcommand::Add { text } => {
+            let embedder = embedder()?;
+            remembered(
+                LongTermMemory::new(&pandora, &embedder)
+                    .remember(&text)
+                    .await?,
+            )
+        },
         MemorySubcommand::Search { question, limit } => {
+            let embedder = embedder()?;
+            let memory = LongTermMemory::new(&pandora, &embedder);
             found(memory.recall(&question, limit, ANY_SIMILARITY).await?)
         },
-        MemorySubcommand::List { limit } => listed(memory.list(limit).await?),
-        MemorySubcommand::Forget { id } => forgotten(&id, memory.forget(&id).await?)?,
-        MemorySubcommand::Reembed => moved(memory.reembed().await?, embedder_name(&embedder)),
+        MemorySubcommand::Reembed => {
+            let embedder = embedder()?;
+            let count = LongTermMemory::new(&pandora, &embedder).reembed().await?;
+            moved(count, embedder.model())
+        },
+        MemorySubcommand::List { limit } => {
+            listed(pandora.memories(limit).await.map_err(MemoryFailure::from)?)
+        },
+        MemorySubcommand::Forget { id } => {
+            let removed = pandora.forget(&id).await.map_err(MemoryFailure::from)?;
+            forgotten(&id, removed)?
+        },
     };
 
     print(handler.output(), &report)?;
     Ok(EXIT_SUCCESS)
-}
-
-fn embedder_name(embedder: &AdapterEmbedder) -> &str {
-    use crate::memory::Embedder;
-    embedder.model()
 }
 
 fn day(memory: &Memory) -> String {

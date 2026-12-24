@@ -196,6 +196,26 @@ fn memories_are_kept_found_and_given_to_the_model() {
     assert!(found.trim_end().ends_with(DOOR), "{found}");
     mimi(&ollama).args(["memory", "reembed"]).assert().success();
 
+    // Listing compares nothing, so it works with an adapter that cannot embed.
+    let cannot_embed = [
+        ("MIMI_ADAPTER_TYPE", "gemini"),
+        ("GEMINI_API_KEY", "unused"),
+    ];
+    mimi(&ollama)
+        .args(["memory", "list"])
+        .envs(cannot_embed)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(STAGING));
+    mimi(&ollama)
+        .args(["memory", "search", "office door code"])
+        .envs(cannot_embed)
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains(
+            "no adapter in use has an embedding model",
+        ));
+
     // Forgotten memories are gone for the model as well.
     let door = id_of(&ollama, DOOR).expect("the door is still remembered");
     assert_eq!(
