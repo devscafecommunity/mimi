@@ -52,7 +52,7 @@ pub struct AdapterConfig {
 #[derive(Clone, Debug)]
 pub struct AdapterFallbacks {
     pub adapter_type: String,
-    /// `None` picks the endpoint from the credentials: local unless an API key is set.
+    /// `None` is the local server.
     pub ollama_endpoint: Option<String>,
     pub gemini_model: String,
 }
@@ -277,25 +277,21 @@ fn ollama_alternate(mode: OllamaMode, api_key: Option<String>) -> AdapterConfig 
     }
 }
 
-/// Ollama runs locally unless told otherwise; model and timeout follow the endpoint.
+/// Ollama runs locally unless an endpoint says otherwise: an API key alone does not
+/// move the primary adapter to the cloud. Model and timeout follow the endpoint, and
+/// the key is kept only for Ollama Cloud, whose key it is.
 fn ollama_settings(
     first: &impl Fn(&[&str]) -> Option<String>,
     fallbacks: &AdapterFallbacks,
 ) -> BackendSettings {
-    let api_key = first(&["OLLAMA_API_KEY", "MIMI_API_KEY"]);
-
     let endpoint = first(ENDPOINT_VARS)
         .or_else(|| fallbacks.ollama_endpoint.clone())
-        .unwrap_or_else(|| {
-            OllamaMode::for_credentials(api_key.is_some())
-                .profile()
-                .endpoint
-                .to_string()
-        });
-    let profile = OllamaMode::for_endpoint(&endpoint).profile();
+        .unwrap_or_else(|| OllamaMode::Local.profile().endpoint.to_string());
+    let mode = OllamaMode::for_endpoint(&endpoint);
+    let profile = mode.profile();
 
     BackendSettings {
-        api_key,
+        api_key: first(&["OLLAMA_API_KEY", "MIMI_API_KEY"]).filter(|_| mode == OllamaMode::Cloud),
         model: first(&["OLLAMA_MODEL", "MIMI_MODEL"]).unwrap_or_else(|| profile.model.to_string()),
         timeout_ms: profile.timeout_ms,
         endpoint: Some(endpoint),
@@ -342,14 +338,45 @@ mod tests {
     }
 
     #[test]
-    fn test_api_key_alone_resolves_to_ollama_cloud() {
+    fn test_an_api_key_alone_leaves_the_local_model_first() {
         let config = resolve(&[("OLLAMA_API_KEY", "key")], &AdapterFallbacks::default()).unwrap();
-        let cloud = OllamaMode::Cloud.profile();
+        let local = OllamaMode::Local.profile();
 
-        assert_eq!(config.endpoint.as_deref(), Some(cloud.endpoint));
-        assert_eq!(config.model, cloud.model);
-        assert_eq!(config.timeout_ms, cloud.timeout_ms);
-        assert_eq!(config.api_key.as_deref(), Some("key"));
+        assert_eq!(config.endpoint.as_deref(), Some(local.endpoint));
+        assert_eq!(config.model, local.model);
+        assert_eq!(config.timeout_ms, local.timeout_ms);
+        assert_eq!(
+            config.api_key, None,
+            "the local server is not given the cloud's key"
+        );
+    }
+
+    #[test]
+    fn test_the_cloud_is_first_only_when_the_endpoint_says_so() {
+        let cloud = OllamaMode::Cloud.profile();
+        let from_environment = resolve(
+            &[
+                ("OLLAMA_API_KEY", "key"),
+                ("OLLAMA_ENDPOINT", cloud.endpoint),
+            ],
+            &AdapterFallbacks::default(),
+        )
+        .unwrap();
+        let from_file = resolve(
+            &[("OLLAMA_API_KEY", "key")],
+            &AdapterFallbacks {
+                ollama_endpoint: Some(cloud.endpoint.to_string()),
+                ..AdapterFallbacks::default()
+            },
+        )
+        .unwrap();
+
+        for config in [from_environment, from_file] {
+            assert_eq!(config.endpoint.as_deref(), Some(cloud.endpoint));
+            assert_eq!(config.model, cloud.model);
+            assert_eq!(config.timeout_ms, cloud.timeout_ms);
+            assert_eq!(config.api_key.as_deref(), Some("key"));
+        }
     }
 
     #[test]
@@ -376,6 +403,10 @@ mod tests {
             Some("http://192.168.1.100:11434")
         );
         assert_eq!(config.model, OllamaMode::Local.profile().model);
+        assert_eq!(
+            config.api_key, None,
+            "a self-hosted server is not given the cloud's key"
+        );
     }
 
     #[test]
@@ -476,12 +507,9 @@ mod tests {
 
     #[test]
     fn test_chain_adds_each_backend_that_has_its_own_credentials() {
-        let cases: [(Vars, &[BackendKind]); 4] = [
+        let cases: [(Vars, &[BackendKind]); 5] = [
             (
-                &[
-                    ("OLLAMA_ENDPOINT", "http://localhost:11434"),
-                    ("OLLAMA_API_KEY", "k"),
-                ],
+                &[("OLLAMA_API_KEY", "k")],
                 &[BackendKind::OllamaLocal, BackendKind::OllamaCloud],
             ),
             (
@@ -490,6 +518,18 @@ mod tests {
             ),
             (
                 &[("OLLAMA_API_KEY", "k"), ("GEMINI_API_KEY", "g")],
+                &[
+                    BackendKind::OllamaLocal,
+                    BackendKind::OllamaCloud,
+                    BackendKind::Gemini,
+                ],
+            ),
+            (
+                &[
+                    ("OLLAMA_ENDPOINT", "https://ollama.com"),
+                    ("OLLAMA_API_KEY", "k"),
+                    ("GEMINI_API_KEY", "g"),
+                ],
                 &[
                     BackendKind::OllamaCloud,
                     BackendKind::OllamaLocal,
@@ -562,7 +602,7 @@ mod tests {
                 ("GEMINI_API_KEY", "g"),
                 ("MIMI_ADAPTER_FALLBACK", off),
             ]);
-            assert_eq!(kinds(&chain), [BackendKind::OllamaCloud], "value: {off}");
+            assert_eq!(kinds(&chain), [BackendKind::OllamaLocal], "value: {off}");
         }
 
         let on = chain(&[("GEMINI_API_KEY", "g"), ("MIMI_ADAPTER_FALLBACK", "auto")]);
@@ -577,8 +617,8 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "ollama (https://ollama.com)",
                 "ollama (http://localhost:11434)",
+                "ollama (https://ollama.com)",
                 "gemini"
             ]
         );
@@ -589,9 +629,19 @@ mod tests {
         let cases: [(Vars, u32); 5] = [
             (&[], 8192),
             (&[("OLLAMA_NUM_CTX", "4096")], 4096),
-            (&[("OLLAMA_API_KEY", "k")], DEFAULT_CONTEXT_TOKENS),
             (
-                &[("OLLAMA_API_KEY", "k"), ("OLLAMA_NUM_CTX", "16384")],
+                &[
+                    ("OLLAMA_ENDPOINT", "https://ollama.com"),
+                    ("OLLAMA_API_KEY", "k"),
+                ],
+                DEFAULT_CONTEXT_TOKENS,
+            ),
+            (
+                &[
+                    ("OLLAMA_ENDPOINT", "https://ollama.com"),
+                    ("OLLAMA_API_KEY", "k"),
+                    ("OLLAMA_NUM_CTX", "16384"),
+                ],
                 16384,
             ),
             (

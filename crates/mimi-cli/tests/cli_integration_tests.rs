@@ -155,6 +155,32 @@ fn test_adapter_test_checks_chat_and_embeddings() {
 }
 
 #[test]
+fn test_a_cloud_key_in_the_environment_is_not_sent_to_another_server() {
+    let ollama = MockOllama::start("pong from the mock model");
+
+    // The stand-in plays a self-hosted server; the key belongs to Ollama Cloud.
+    query_only(&ollama.url)
+        .env("OLLAMA_API_KEY", "cloud-secret")
+        .env("MIMI_API_KEY", "other-secret")
+        .assert()
+        .success();
+
+    let headers = ollama.headers();
+    assert!(
+        !headers.is_empty(),
+        "the request should have reached the stand-in"
+    );
+    let leaked: Vec<&String> = headers
+        .iter()
+        .filter(|header| header.starts_with("authorization") || header.contains("secret"))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "sent to a server that is not the cloud: {leaked:?}"
+    );
+}
+
+#[test]
 fn test_query_stream_and_no_stream_cannot_be_combined() {
     Command::cargo_bin("mimi")
         .unwrap()

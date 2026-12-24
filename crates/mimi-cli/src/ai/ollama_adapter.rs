@@ -107,12 +107,7 @@ fn build_client(
     let options = OllamaRuntimeOptions::from_env(mode);
     let embedding_model = mode.embedding_model(|key| std::env::var(key).ok());
 
-    let client = match api_key.filter(|key| !key.is_empty()) {
-        Some(key) => OllamaClient::new_cloud(key.to_string(), endpoint, timeout_ms),
-        None => OllamaClient::new_local(endpoint, timeout_ms),
-    };
-
-    client
+    OllamaClient::for_endpoint(endpoint, api_key.map(str::to_string), timeout_ms)
         .map(|client| {
             client
                 .with_options(options)

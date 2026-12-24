@@ -80,21 +80,17 @@ static CLOUD_PROFILE: OllamaProfile = OllamaProfile {
 };
 
 impl OllamaMode {
-    /// Anything that is not Ollama Cloud is treated as self-hosted.
+    /// Ollama Cloud is the host `ollama.com` and its subdomains. Anything else is
+    /// treated as self-hosted, including an address that merely mentions that name:
+    /// this decides which server is sent the API key.
     pub fn for_endpoint(endpoint: &str) -> Self {
-        if endpoint.contains("ollama.com") {
-            Self::Cloud
-        } else {
-            Self::Local
-        }
-    }
+        let host = reqwest::Url::parse(endpoint)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
 
-    /// Mode assumed when no endpoint is configured: an API key only applies to the cloud.
-    pub fn for_credentials(has_api_key: bool) -> Self {
-        if has_api_key {
-            Self::Cloud
-        } else {
-            Self::Local
+        match host.as_deref() {
+            Some(host) if host == CLOUD_HOST || host.ends_with(CLOUD_SUBDOMAINS) => Self::Cloud,
+            _ => Self::Local,
         }
     }
 
@@ -184,6 +180,8 @@ impl OllamaRuntimeOptions {
     }
 }
 
+const CLOUD_HOST: &str = "ollama.com";
+const CLOUD_SUBDOMAINS: &str = ".ollama.com";
 const CHAT_PATH: &str = "/api/chat";
 const EMBED_PATH: &str = "/api/embed";
 
@@ -238,6 +236,19 @@ impl OllamaClient {
     /// Create a new Ollama API client for local mode
     pub fn new_local(endpoint: String, timeout_ms: u64) -> Result<Self, OllamaClientError> {
         Self::build(endpoint, None, OllamaMode::Local, timeout_ms)
+    }
+
+    /// A client for whatever server `endpoint` is. `api_key` is Ollama Cloud's: it is
+    /// kept when the endpoint is Ollama Cloud and dropped otherwise, so no other server
+    /// is ever sent it.
+    pub fn for_endpoint(
+        endpoint: String,
+        api_key: Option<String>,
+        timeout_ms: u64,
+    ) -> Result<Self, OllamaClientError> {
+        let mode = OllamaMode::for_endpoint(&endpoint);
+        let api_key = api_key.filter(|key| mode == OllamaMode::Cloud && !key.is_empty());
+        Self::build(endpoint, api_key, mode, timeout_ms)
     }
 
     /// Create a new Ollama API client for cloud mode
@@ -838,21 +849,64 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_is_derived_from_endpoint_and_credentials() {
+    fn test_only_the_ollama_com_host_is_the_cloud() {
+        let cases = [
+            ("https://ollama.com", OllamaMode::Cloud),
+            ("https://ollama.com/", OllamaMode::Cloud),
+            ("https://OLLAMA.com", OllamaMode::Cloud),
+            ("https://api.ollama.com", OllamaMode::Cloud),
+            ("http://localhost:11434", OllamaMode::Local),
+            ("http://192.168.1.100:11434", OllamaMode::Local),
+            // The name appears, but another host would be sent the request.
+            ("http://localhost:11434/ollama.com", OllamaMode::Local),
+            ("https://ollama.com.example.org", OllamaMode::Local),
+            ("https://notollama.com", OllamaMode::Local),
+            (
+                "https://example.org/?next=https://ollama.com",
+                OllamaMode::Local,
+            ),
+            ("ollama.com", OllamaMode::Local),
+            ("", OllamaMode::Local),
+        ];
+
+        for (endpoint, expected) in cases {
+            assert_eq!(OllamaMode::for_endpoint(endpoint), expected, "{endpoint}");
+        }
+    }
+
+    /// The `Authorization` header a client would send, if any.
+    fn authorization(client: &OllamaClient) -> Option<String> {
+        let request = client
+            .authorised(client.client.get(format!("{}/api/tags", client.endpoint)))
+            .build()
+            .unwrap();
+        request
+            .headers()
+            .get("authorization")
+            .map(|value| value.to_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn test_the_api_key_is_sent_to_ollama_cloud_and_to_no_other_server() {
+        let key = || Some("cloud-key".to_string());
+        let client = |endpoint: &str| {
+            OllamaClient::for_endpoint(endpoint.to_string(), key(), 30000).unwrap()
+        };
+
         assert_eq!(
-            OllamaMode::for_endpoint("https://ollama.com"),
-            OllamaMode::Cloud
+            authorization(&client("https://ollama.com")).as_deref(),
+            Some("Bearer cloud-key")
         );
-        assert_eq!(
-            OllamaMode::for_endpoint("http://localhost:11434"),
-            OllamaMode::Local
-        );
-        assert_eq!(
-            OllamaMode::for_endpoint("http://192.168.1.100:11434"),
-            OllamaMode::Local
-        );
-        assert_eq!(OllamaMode::for_credentials(true), OllamaMode::Cloud);
-        assert_eq!(OllamaMode::for_credentials(false), OllamaMode::Local);
+        for elsewhere in [
+            "http://localhost:11434",
+            "http://gpu-box:11434",
+            "https://ollama.com.example.org",
+        ] {
+            let client = client(elsewhere);
+            assert_eq!(authorization(&client), None, "{elsewhere}");
+            assert_eq!(client.api_key, None, "{elsewhere}");
+            assert_eq!(client.mode, OllamaMode::Local, "{elsewhere}");
+        }
     }
 
     #[test]

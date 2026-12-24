@@ -24,7 +24,7 @@ pub struct GeminiConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OllamaConfig {
-    /// Unset means automatic: the local Ollama server unless an API key is configured.
+    /// Unset means the local Ollama server.
     pub url: Option<String>,
 }
 

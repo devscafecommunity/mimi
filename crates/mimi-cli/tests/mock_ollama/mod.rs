@@ -18,6 +18,7 @@ pub const TOKENS_PER_MESSAGE: u64 = 10;
 pub struct MockOllama {
     pub url: String,
     requests: Arc<Mutex<Vec<String>>>,
+    headers: Arc<Mutex<Vec<String>>>,
 }
 
 /// How `/api/chat` is answered.
@@ -59,7 +60,12 @@ impl MockOllama {
         let url = format!("http://{}", listener.local_addr().expect("local address"));
         let requests = Arc::new(Mutex::new(Vec::new()));
 
-        let seen = Arc::clone(&requests);
+        let headers = Arc::new(Mutex::new(Vec::new()));
+
+        let seen = Seen {
+            requests: Arc::clone(&requests),
+            headers: Arc::clone(&headers),
+        };
         thread::spawn(move || {
             for connection in listener.incoming().flatten() {
                 // A client that hangs up early shows up as a failed assertion in the test.
@@ -67,7 +73,16 @@ impl MockOllama {
             }
         });
 
-        Self { url, requests }
+        Self {
+            url,
+            requests,
+            headers,
+        }
+    }
+
+    /// Every header line of every request received so far, in lower case.
+    pub fn headers(&self) -> Vec<String> {
+        self.headers.lock().unwrap().clone()
     }
 
     /// Every request received so far, as `"<request line>\n<body>"`.
@@ -84,6 +99,12 @@ impl MockOllama {
             .map(|(_, body)| serde_json::from_str(body).expect("chat body is JSON"))
             .collect()
     }
+}
+
+/// What the stand-in notes down about the requests it receives.
+struct Seen {
+    requests: Arc<Mutex<Vec<String>>>,
+    headers: Arc<Mutex<Vec<String>>>,
 }
 
 /// A local address nothing listens on: reserved by binding it, then released.
@@ -108,11 +129,7 @@ pub fn messages(chat: &Value) -> Vec<(String, String)> {
 }
 
 /// Reads one HTTP request, records it and replies.
-fn answer(
-    mut connection: TcpStream,
-    chat: &Chat,
-    seen: &Mutex<Vec<String>>,
-) -> std::io::Result<()> {
+fn answer(mut connection: TcpStream, chat: &Chat, seen: &Seen) -> std::io::Result<()> {
     let mut reader = BufReader::new(connection.try_clone()?);
 
     let head: Vec<String> = reader
@@ -132,7 +149,14 @@ fn answer(
     let mut body = vec![0; content_length];
     reader.read_exact(&mut body)?;
     let body = String::from_utf8_lossy(&body).to_string();
-    seen.lock().unwrap().push(format!("{request_line}\n{body}"));
+    seen.requests
+        .lock()
+        .unwrap()
+        .push(format!("{request_line}\n{body}"));
+    seen.headers
+        .lock()
+        .unwrap()
+        .extend(head.iter().skip(1).map(|line| line.to_ascii_lowercase()));
 
     let is_chat = request_line.contains("/api/chat");
     let is_embed = request_line.contains("/api/embed");
