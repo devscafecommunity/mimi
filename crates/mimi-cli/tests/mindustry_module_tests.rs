@@ -131,7 +131,7 @@ fn test_the_shipped_manifest_points_at_the_default_mod_address() {
 }
 
 #[test]
-fn test_the_module_offers_seven_tools() {
+fn test_the_module_offers_eight_tools() {
     modules(closed_port(), &["tools", "mindustry"])
         .assert()
         .success()
@@ -143,6 +143,10 @@ fn test_the_module_offers_seven_tools() {
              Use the (x, y) it gives with the `build` tool.\n\
              build(block, [host], [port], [rotation], x, y)  Builds a block at (x, y) from build_candidates. Costs \
              the block's resources at once; it takes a moment to finish.\n\
+             join_game([game_host], [game_jar], [game_port], [player_host], [player_port])  Starts (or notices it \
+             is already running) a real networked player and has it join the game, so MiMi is actually in it, not \
+             just reading its state through the gateway mod. Builds and launches the bot-client itself the first \
+             time; later calls are fast. Use move/build_live/player_status afterward to play.\n\
              move([player_host], [player_port], x, y)  Walks MiMi's own in-game character toward a world position \
              (not a tile). Needs the bot-client already running and joined as a real player -- separate from the \
              mimi-gateway mod the other tools use.\n\
@@ -555,4 +559,44 @@ fn test_move_needs_numeric_x_and_y() {
     .assert()
     .code(1)
     .stdout("move needs numeric `x` and `y` (world position, not a tile)\n");
+}
+
+#[test]
+fn test_join_game_notices_an_already_running_bot_client_without_launching_java() {
+    let bot = MockBotClient::start("OK x=1.0 y=2.0 building=false plans=0");
+
+    modules_pointed_at(
+        pointed_at_player(closed_port(), bot.port),
+        &[
+            "call",
+            "mindustry",
+            "join_game",
+            &format!(r#"{{"player_port": {}}}"#, bot.port),
+        ],
+    )
+    .assert()
+    .success()
+    .stdout(format!(
+        "Already running on the control port {}: OK x=1.0 y=2.0 building=false plans=0\n",
+        bot.port
+    ));
+
+    // Only STATUS, never a java/javac subprocess: nothing else was sent.
+    assert_eq!(bot.received(), vec!["STATUS"]);
+}
+
+#[test]
+fn test_join_game_fails_without_a_java_or_game_jar_to_launch_with() {
+    modules_pointed_at(
+        pointed_at_player(closed_port(), closed_port()),
+        &[
+            "call",
+            "mindustry",
+            "join_game",
+            r#"{"game_jar": "/no/such/path.jar"}"#,
+        ],
+    )
+    .assert()
+    .code(1)
+    .stdout("game_jar '/no/such/path.jar' does not exist\n");
 }

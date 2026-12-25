@@ -11,6 +11,7 @@ calls, and nothing here decides anything — it only reads and talks.
 import json
 import os
 import socket
+import subprocess
 import sys
 import time
 
@@ -245,13 +246,206 @@ def build(arguments):
 
 # --- Playing as a real network player (not through the gateway mod) --------
 # A separate process (the bot-client, https://github.com/LyeZinho/mindustry-ia-
-# inteface-mod, branch feat/bot-client) joins the game as a genuine networked
-# player and exposes a tiny control port (its own game port + 1 by default) --
-# this does not go through the gateway mod at all. It must already be running
-# and already joined; these tools only talk to its control port, the same way
-# the tools above only talk to a gateway that is already listening.
+# inteface-mod, branch feat/bot-client; a copy of its source ships in
+# bot_client/BotClient.java so no other repository needs to be checked out)
+# joins the game as a genuine networked player and exposes a tiny control port
+# (its own game port + 1 by default) -- this does not go through the gateway
+# mod at all. `join_game` below starts it (or notices it is already running)
+# the first time anyone asks MiMi to join; `move`/`build_live`/`player_status`
+# only talk to its control port once it has.
 PLAYER_HOST = os.environ.get("MINDUSTRY_PLAYER_HOST", "127.0.0.1")
 PLAYER_PORT = int(os.environ.get("MINDUSTRY_PLAYER_PORT", "6568"))
+
+GAME_HOST = os.environ.get("MINDUSTRY_GAME_HOST", "127.0.0.1")
+GAME_PORT = int(os.environ.get("MINDUSTRY_GAME_PORT", "6567"))
+GAME_JAR = os.environ.get("MINDUSTRY_GAME_JAR", "")
+
+BOT_CLIENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_client")
+BOT_CLIENT_CACHE = os.path.expanduser("~/.cache/mimi-mindustry-bot")
+JOIN_TIMEOUT = float(os.environ.get("MINDUSTRY_JOIN_TIMEOUT", "15"))
+
+# Common install paths for a game jar with the classes bot_client/BotClient.java
+# needs (mindustry.net.*, mindustry.gen.Call, mindustry.core.UI...), checked in
+# order, first match wins. A dedicated server's server-release.jar works too.
+GAME_JAR_GLOBS = [
+    "/var/lib/flatpak/app/com.github.Anuken.Mindustry/*/*/*/files/bin/Mindustry.jar",
+    os.path.expanduser(
+        "~/.local/share/flatpak/app/com.github.Anuken.Mindustry/*/*/*/files/bin/Mindustry.jar"
+    ),
+    os.path.expanduser("~/.local/share/Mindustry/Mindustry.jar"),
+]
+
+
+def detect_installed_game_version():
+    """The exact version string (e.g. "v159.6") of the Flatpak game install,
+    if there is one -- used to fetch a matching server jar, since the version
+    must match for the real multiplayer handshake to accept the connection."""
+    try:
+        result = subprocess.run(
+            ["flatpak", "list", "--columns=application,version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in result.stdout.splitlines():
+        if "com.github.Anuken.Mindustry" in line:
+            parts = line.split()
+            if parts:
+                return parts[-1]
+    return None
+
+
+def download_server_jar(version):
+    """A dedicated server's jar has every class bot_client/BotClient.java needs
+    (mindustry.net.*, mindustry.gen.*...) without needing a graphics backend at
+    all -- unlike the installed desktop client jar, which only bundles a real
+    windowed backend (no arc.backend.headless), so BotClient fails to compile
+    against it. Downloaded once per version, then cached."""
+    cached = os.path.join(BOT_CLIENT_CACHE, f"server-release-{version}.jar")
+    if os.path.isfile(cached):
+        return cached
+    url = f"https://github.com/Anuken/Mindustry/releases/download/{version}/server-release.jar"
+    os.makedirs(BOT_CLIENT_CACHE, exist_ok=True)
+    import urllib.request
+
+    try:
+        urllib.request.urlretrieve(url, cached)
+    except OSError as error:
+        raise GameUnreachable(f"could not download the matching server jar ({url}): {error}") from error
+    return cached
+
+
+def find_game_jar(arguments):
+    override = arguments.get("game_jar") or GAME_JAR
+    if override:
+        if not os.path.isfile(override):
+            raise GameUnreachable(f"game_jar {override!r} does not exist")
+        return override
+
+    version = detect_installed_game_version()
+    if version:
+        try:
+            return download_server_jar(version)
+        except GameUnreachable:
+            pass  # fall through to a locally installed jar instead
+
+    import glob
+
+    for pattern in GAME_JAR_GLOBS:
+        matches = sorted(glob.glob(pattern))
+        if matches:
+            return matches[-1]
+    raise GameUnreachable(
+        "could not find a Mindustry server jar to join with (no Flatpak install "
+        "detected, to fetch a matching one, and none found locally either); pass "
+        "`game_jar` with its path, or set MINDUSTRY_GAME_JAR"
+    )
+
+
+def bot_client_classes(game_jar):
+    """Compiles bot_client/BotClient.java once, reusing the cache if it is
+    already up to date, so joining after the first time is instant."""
+    classes_dir = os.path.join(BOT_CLIENT_CACHE, "classes")
+    marker = os.path.join(classes_dir, "mimi", "BotClient.class")
+    source = os.path.join(BOT_CLIENT_DIR, "BotClient.java")
+    if os.path.isfile(marker) and os.path.getmtime(marker) >= os.path.getmtime(source):
+        return classes_dir
+    os.makedirs(classes_dir, exist_ok=True)
+    result = subprocess.run(
+        ["javac", "-d", classes_dir, "-cp", game_jar, source],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise GameUnreachable(f"could not compile the bot client: {result.stderr[-2000:]}")
+    return classes_dir
+
+
+def control_port_status(host, port):
+    """None if nothing answers; otherwise the bot-client's own STATUS reply."""
+    try:
+        sock = socket.create_connection((host, port), timeout=1.0)
+    except OSError:
+        return None
+    try:
+        return player_command(sock, "STATUS")
+    except GameUnreachable:
+        return None
+    finally:
+        sock.close()
+
+
+def join_game(arguments):
+    try:
+        game_host = str(arguments.get("game_host") or GAME_HOST)
+        game_port = int(arguments.get("game_port") or GAME_PORT)
+    except (TypeError, ValueError):
+        return failure("join_game needs an integer `game_port`")
+    control_host = str(arguments.get("player_host") or PLAYER_HOST)
+    control_port = int(arguments.get("player_port") or (game_port + 1))
+
+    already = control_port_status(control_host, control_port)
+    if already is not None:
+        return {
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"Already running on the control port {control_port}: {already}",
+                }
+            ],
+            "structuredContent": {"control_port": control_port},
+        }
+
+    try:
+        game_jar = find_game_jar(arguments)
+        classes_dir = bot_client_classes(game_jar)
+    except GameUnreachable as error:
+        return failure(str(error))
+
+    os.makedirs(BOT_CLIENT_CACHE, exist_ok=True)
+    log_path = os.path.join(BOT_CLIENT_CACHE, "bot-client.log")
+    with open(log_path, "ab") as log:
+        subprocess.Popen(
+            ["java", "-cp", f"{classes_dir}:{game_jar}", "mimi.BotClient", game_host, str(game_port)],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    deadline = time.time() + JOIN_TIMEOUT
+    status = None
+    while time.time() < deadline:
+        status = control_port_status(control_host, control_port)
+        if status is not None and status.startswith("OK x="):
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Joined {game_host}:{game_port} as a real player: {status}",
+                    }
+                ],
+                "structuredContent": {"control_port": control_port},
+            }
+        time.sleep(0.5)
+
+    if status is not None:
+        return {
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"Still connecting to {game_host}:{game_port} ({status}); "
+                    f"check again with player_status in a moment.",
+                }
+            ],
+            "structuredContent": {"control_port": control_port},
+        }
+    return failure(
+        f"the bot client did not come up in time; see {log_path} for what it logged"
+    )
+
 
 PLAYER_HOST_PORT_PROPERTIES = {
     "player_host": {"type": "string", "description": "Override MINDUSTRY_PLAYER_HOST for this call"},
@@ -379,6 +573,23 @@ TOOLS = {
                 **HOST_PORT_PROPERTIES,
             },
             "required": ["block", "x", "y"],
+        },
+    },
+    "join_game": {
+        "run": join_game,
+        "description": "Starts (or notices it is already running) a real networked "
+        "player and has it join the game, so MiMi is actually in it, not just "
+        "reading its state through the gateway mod. Builds and launches the "
+        "bot-client itself the first time; later calls are fast. Use move/"
+        "build_live/player_status afterward to play.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "game_host": {"type": "string", "description": "Override MINDUSTRY_GAME_HOST (the game's own multiplayer address, not the gateway's)"},
+                "game_port": {"type": "integer", "description": "Override MINDUSTRY_GAME_PORT (the game's own multiplayer port, not the gateway's)"},
+                "game_jar": {"type": "string", "description": "Path to the installed game's jar, if it could not be found automatically"},
+                **PLAYER_HOST_PORT_PROPERTIES,
+            },
         },
     },
     "move": {

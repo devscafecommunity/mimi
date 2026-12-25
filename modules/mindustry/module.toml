@@ -15,7 +15,13 @@ MINDUSTRY_PORT = "9000"
 
 # The bot-client's control port (move/build_live/player_status), a separate
 # process from the gateway mod above -- see
-# https://github.com/LyeZinho/mindustry-ia-inteface-mod/tree/feat/bot-client.
+# https://github.com/LyeZinho/mindustry-ia-inteface-mod/tree/feat/bot-client,
+# and bot_client/BotClient.java for the copy `join_game` builds and runs.
 # Its default control port is its own game port + 1.
 MINDUSTRY_PLAYER_HOST = "127.0.0.1"
 MINDUSTRY_PLAYER_PORT = "6568"
+
+# Where `join_game` has the bot-client connect -- the game's own multiplayer
+# address, not the gateway's.
+MINDUSTRY_GAME_HOST = "127.0.0.1"
+MINDUSTRY_GAME_PORT = "6567"

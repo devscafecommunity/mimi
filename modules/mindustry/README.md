@@ -42,11 +42,12 @@ needed — see below.
 ### Playing as a real network player
 
 The [`bot-client`](https://github.com/LyeZinho/mindustry-ia-inteface-mod/tree/feat/bot-client)
-(branch `feat/bot-client` of the same mod repo) is a standalone Java program that joins
-the game as a genuine networked player, not through the gateway at all: it does the
-real multiplayer handshake, gets a real unit on the defending team (the gateway mod's
-`PlayerJoin` hook recognises a player named "MiMi" and gives her one instead of making
-her a spectator), and opens its own tiny control port (its game port + 1 by default):
+(a copy of its source ships in `bot_client/BotClient.java`, so no other repository needs
+to be checked out) is a standalone Java program that joins the game as a genuine
+networked player, not through the gateway at all: it does the real multiplayer
+handshake, gets a real unit on the defending team (the gateway mod's `PlayerJoin` hook
+recognises a player named "MiMi" and gives her one instead of making her a spectator),
+and opens its own tiny control port (its game port + 1 by default):
 
 ```
 MOVE <x> <y>            -- steer toward this world position
@@ -54,10 +55,13 @@ BUILD <block> <x> <y>   -- queue one build plan at this tile
 STATUS                  -- one-line reply with position/building state
 ```
 
-It must be built and started by hand for now (it needs the exact game jar on its
-classpath — see its own README for how); once it has joined, these tools talk to its
-control port:
-
+- `join_game`: has MiMi actually join, as this real player — asking her to ("entra no
+  jogo") is enough, nothing to set up by hand. The first call compiles
+  `bot_client/BotClient.java` against a Mindustry server jar (downloaded once, matching
+  the installed Flatpak's version, and cached — pass `game_jar` to use a different one)
+  and launches it in the background; later calls notice it is already running and
+  joined instead of starting a second one. Takes a few seconds the first time
+  (download + compile), under a second after that.
 - `move`: walks MiMi's unit toward a world position (from `player_status`, not a tile).
 - `build_live`: queues a real build plan at a tile, exactly the way a human clicking to
   build would — stand close enough first (`move`), and pick a clear tile, or it never
@@ -66,11 +70,13 @@ control port:
   bot-client.
 
 `MINDUSTRY_PLAYER_HOST`/`MINDUSTRY_PLAYER_PORT` in `module.toml` point at the
-bot-client's control port (`127.0.0.1:6568` by default); every one of these three
-tools also takes an optional `player_host`/`player_port` argument, the same way the
-gateway tools take `host`/`port`.
+bot-client's control port (`127.0.0.1:6568` by default); `MINDUSTRY_GAME_HOST`/
+`MINDUSTRY_GAME_PORT` are the game's own multiplayer address `join_game` connects to
+(`127.0.0.1:6567`, vanilla Mindustry's default). Every one of these four tools also
+takes matching `player_host`/`player_port` (and `join_game` also `game_host`/
+`game_port`/`game_jar`) arguments that override this for one call only.
 
-All seven tools fail, instead of crashing, when the mod or the bot-client is not
+All eight tools fail, instead of crashing, when the mod or the bot-client is not
 reachable, or when whatever answers on that host/port is not speaking the expected
 protocol — a common mistake being the game's own multiplayer port instead of the
 gateway mod's: `mimi modules tools mindustry` and `mimi modules call mindustry state`
