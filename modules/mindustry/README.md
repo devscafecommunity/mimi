@@ -34,11 +34,47 @@ line protocol on the other.
   resources at once (refused if there are not enough), and takes a moment to finish —
   not free or instant.
 
-All four fail, instead of crashing, when the mod is not reachable, or when whatever
-answers on that host/port is not speaking the mod's own protocol — a common mistake
-being the game's own multiplayer port instead of the gateway mod's: `mimi modules tools
-mindustry` and `mimi modules call mindustry state` work without the game running and
-say so.
+The four tools above go through the gateway mod, which still fakes "building" by
+editing the world directly rather than acting as a player. For MiMi to actually be a
+second player in the game (seen by everyone, with her own unit), a separate process is
+needed — see below.
+
+### Playing as a real network player
+
+The [`bot-client`](https://github.com/LyeZinho/mindustry-ia-inteface-mod/tree/feat/bot-client)
+(branch `feat/bot-client` of the same mod repo) is a standalone Java program that joins
+the game as a genuine networked player, not through the gateway at all: it does the
+real multiplayer handshake, gets a real unit on the defending team (the gateway mod's
+`PlayerJoin` hook recognises a player named "MiMi" and gives her one instead of making
+her a spectator), and opens its own tiny control port (its game port + 1 by default):
+
+```
+MOVE <x> <y>            -- steer toward this world position
+BUILD <block> <x> <y>   -- queue one build plan at this tile
+STATUS                  -- one-line reply with position/building state
+```
+
+It must be built and started by hand for now (it needs the exact game jar on its
+classpath — see its own README for how); once it has joined, these tools talk to its
+control port:
+
+- `move`: walks MiMi's unit toward a world position (from `player_status`, not a tile).
+- `build_live`: queues a real build plan at a tile, exactly the way a human clicking to
+  build would — stand close enough first (`move`), and pick a clear tile, or it never
+  completes.
+- `player_status`: MiMi's own position and building state, read straight from the
+  bot-client.
+
+`MINDUSTRY_PLAYER_HOST`/`MINDUSTRY_PLAYER_PORT` in `module.toml` point at the
+bot-client's control port (`127.0.0.1:6568` by default); every one of these three
+tools also takes an optional `player_host`/`player_port` argument, the same way the
+gateway tools take `host`/`port`.
+
+All seven tools fail, instead of crashing, when the mod or the bot-client is not
+reachable, or when whatever answers on that host/port is not speaking the expected
+protocol — a common mistake being the game's own multiplayer port instead of the
+gateway mod's: `mimi modules tools mindustry` and `mimi modules call mindustry state`
+work without the game running and say so.
 
 ## Playing a whole turn
 

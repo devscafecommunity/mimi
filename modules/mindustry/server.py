@@ -243,6 +243,91 @@ def build(arguments):
     return {"content": [{"type": "text", "text": f"Asked to build {block} at ({x}, {y}); it takes a moment."}]}
 
 
+# --- Playing as a real network player (not through the gateway mod) --------
+# A separate process (the bot-client, https://github.com/LyeZinho/mindustry-ia-
+# inteface-mod, branch feat/bot-client) joins the game as a genuine networked
+# player and exposes a tiny control port (its own game port + 1 by default) --
+# this does not go through the gateway mod at all. It must already be running
+# and already joined; these tools only talk to its control port, the same way
+# the tools above only talk to a gateway that is already listening.
+PLAYER_HOST = os.environ.get("MINDUSTRY_PLAYER_HOST", "127.0.0.1")
+PLAYER_PORT = int(os.environ.get("MINDUSTRY_PLAYER_PORT", "6568"))
+
+PLAYER_HOST_PORT_PROPERTIES = {
+    "player_host": {"type": "string", "description": "Override MINDUSTRY_PLAYER_HOST for this call"},
+    "player_port": {"type": "integer", "description": "Override MINDUSTRY_PLAYER_PORT for this call"},
+}
+
+
+def player_connect(arguments):
+    host = str(arguments.get("player_host") or PLAYER_HOST)
+    port = int(arguments.get("player_port") or PLAYER_PORT)
+    try:
+        return socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
+    except OSError as error:
+        raise GameUnreachable(
+            f"could not connect to the bot-client's control port at {host}:{port} "
+            f"({error}); is it running and already joined the game?"
+        ) from error
+
+
+def player_command(sock, text):
+    sock.sendall((text + "\n").encode("utf-8"))
+    sock.settimeout(READ_TIMEOUT)
+    try:
+        with sock.makefile("r", encoding="utf-8", errors="replace") as lines:
+            line = lines.readline()
+    except OSError as error:
+        raise GameUnreachable(f"the bot-client did not answer in time ({error})") from error
+    if not line:
+        raise GameUnreachable("the bot-client closed the connection without answering")
+    return line.strip()
+
+
+def move(arguments):
+    try:
+        x, y = float(arguments["x"]), float(arguments["y"])
+    except (KeyError, TypeError, ValueError):
+        return failure("move needs numeric `x` and `y` (world position, not a tile)")
+
+    sock = player_connect(arguments)
+    try:
+        reply = player_command(sock, f"MOVE {x} {y}")
+    finally:
+        sock.close()
+    if reply.startswith("ERR"):
+        return failure(f"move: {reply}")
+    return {"content": [{"type": "text", "text": f"Moving toward ({x}, {y}): {reply}"}]}
+
+
+def build_live(arguments):
+    block = str(arguments.get("block", "")).strip()
+    if not block:
+        return failure("build_live needs a `block`")
+    try:
+        x, y = int(arguments["x"]), int(arguments["y"])
+    except (KeyError, TypeError, ValueError):
+        return failure("build_live needs integer tile `x` and `y`")
+
+    sock = player_connect(arguments)
+    try:
+        reply = player_command(sock, f"BUILD {block} {x} {y}")
+    finally:
+        sock.close()
+    if reply.startswith("ERR"):
+        return failure(f"build_live: {reply}")
+    return {"content": [{"type": "text", "text": f"Queued {block} at tile ({x}, {y}): {reply}"}]}
+
+
+def player_status(arguments):
+    sock = player_connect(arguments)
+    try:
+        reply = player_command(sock, "STATUS")
+    finally:
+        sock.close()
+    return {"content": [{"type": "text", "text": reply}]}
+
+
 HOST_PORT_PROPERTIES = {
     "host": {"type": "string", "description": "Override MINDUSTRY_HOST for this call, e.g. when told a new game's address"},
     "port": {"type": "integer", "description": "Override MINDUSTRY_PORT for this call, e.g. when told a new game's port"},
@@ -295,6 +380,44 @@ TOOLS = {
             },
             "required": ["block", "x", "y"],
         },
+    },
+    "move": {
+        "run": move,
+        "description": "Walks MiMi's own in-game character toward a world position "
+        "(not a tile). Needs the bot-client already running and joined as a real "
+        "player -- separate from the mimi-gateway mod the other tools use.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number", "description": "World x, from player_status"},
+                "y": {"type": "number", "description": "World y, from player_status"},
+                **PLAYER_HOST_PORT_PROPERTIES,
+            },
+            "required": ["x", "y"],
+        },
+    },
+    "build_live": {
+        "run": build_live,
+        "description": "Has MiMi's own in-game character queue a real build plan "
+        "at a tile, the same way a human player clicking to build would. Needs "
+        "the bot-client already running and joined as a real player, standing "
+        "close enough to the tile -- use move first if it is not.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "block": {"type": "string", "description": "Name of the block, e.g. copper-wall"},
+                "x": {"type": "integer", "description": "Tile x, not world x"},
+                "y": {"type": "integer", "description": "Tile y, not world y"},
+                **PLAYER_HOST_PORT_PROPERTIES,
+            },
+            "required": ["block", "x", "y"],
+        },
+    },
+    "player_status": {
+        "run": player_status,
+        "description": "MiMi's own in-game character's position and building "
+        "state, from the bot-client directly (not the gateway mod).",
+        "inputSchema": {"type": "object", "properties": dict(PLAYER_HOST_PORT_PROPERTIES)},
     },
 }
 

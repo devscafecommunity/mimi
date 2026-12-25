@@ -1,10 +1,12 @@
 //! `mimi modules`, against the `mindustry` module shipped in `modules/`.
 
+mod mock_bot_client;
 mod mock_mindustry;
 
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
+use mock_bot_client::MockBotClient;
 use mock_mindustry::MockMindustry;
 use predicates::prelude::*;
 use serde_json::json;
@@ -23,10 +25,23 @@ fn pointed_at(port: u16) -> PathBuf {
 }
 
 fn pointed_at_host(host: &str, port: u16) -> PathBuf {
+    pointed_at_host_and_player(host, port, None)
+}
+
+/// Like [`pointed_at_host`], also pointing `MINDUSTRY_PLAYER_PORT` at a mock
+/// bot-client control port, for the `move`/`build_live`/`player_status` tools.
+fn pointed_at_host_and_player(host: &str, port: u16, player_port: Option<u16>) -> PathBuf {
     let root = tempfile::tempdir().unwrap().keep();
     let dir = root.join("mindustry");
     std::fs::create_dir_all(&dir).unwrap();
     let server = shipped().join("mindustry/server.py");
+    let player_lines = match player_port {
+        Some(player_port) => format!(
+            "MINDUSTRY_PLAYER_HOST = '127.0.0.1'\n\
+             MINDUSTRY_PLAYER_PORT = '{player_port}'\n"
+        ),
+        None => String::new(),
+    };
     let manifest = format!(
         "description = 'Reads the Mindustry game state (mimi-gateway mod) and talks in its chat'\n\
          command = ['python3', {:?}]\n\
@@ -34,11 +49,18 @@ fn pointed_at_host(host: &str, port: u16) -> PathBuf {
          MINDUSTRY_HOST = {host:?}\n\
          MINDUSTRY_PORT = '{port}'\n\
          MINDUSTRY_CONNECT_TIMEOUT = '2'\n\
-         MINDUSTRY_READ_TIMEOUT = '1'\n",
+         MINDUSTRY_READ_TIMEOUT = '1'\n\
+         {player_lines}",
         server.to_str().unwrap()
     );
     std::fs::write(dir.join("module.toml"), manifest).unwrap();
     root
+}
+
+/// A `mindustry` module pointed at a mock gateway on `port` and a mock bot-client
+/// control port on `player_port`.
+fn pointed_at_player(port: u16, player_port: u16) -> PathBuf {
+    pointed_at_host_and_player("127.0.0.1", port, Some(player_port))
 }
 
 /// `mimi modules ...` against a `mindustry` module pointed at a mock mod on `port`.
@@ -109,7 +131,7 @@ fn test_the_shipped_manifest_points_at_the_default_mod_address() {
 }
 
 #[test]
-fn test_the_module_offers_four_tools() {
+fn test_the_module_offers_seven_tools() {
     modules(closed_port(), &["tools", "mindustry"])
         .assert()
         .success()
@@ -120,7 +142,16 @@ fn test_the_module_offers_four_tools() {
              build_candidates(block, [host], [port])  Where a block could be built near the core, closest first. \
              Use the (x, y) it gives with the `build` tool.\n\
              build(block, [host], [port], [rotation], x, y)  Builds a block at (x, y) from build_candidates. Costs \
-             the block's resources at once; it takes a moment to finish.\n",
+             the block's resources at once; it takes a moment to finish.\n\
+             move([player_host], [player_port], x, y)  Walks MiMi's own in-game character toward a world position \
+             (not a tile). Needs the bot-client already running and joined as a real player -- separate from the \
+             mimi-gateway mod the other tools use.\n\
+             build_live(block, [player_host], [player_port], x, y)  Has MiMi's own in-game character queue a real \
+             build plan at a tile, the same way a human player clicking to build would. Needs the bot-client \
+             already running and joined as a real player, standing close enough to the tile -- use move first if \
+             it is not.\n\
+             player_status([player_host], [player_port])  MiMi's own in-game character's position and building \
+             state, from the bot-client directly (not the gateway mod).\n",
         );
 }
 
@@ -450,4 +481,78 @@ fn test_a_socket_that_is_not_the_mod_s_protocol_is_refused_without_a_crash() {
         ))
         .stdout(predicate::str::contains("mimi-gateway port"))
         .stdout(predicate::str::is_match("Traceback").unwrap().not());
+}
+
+#[test]
+fn test_move_sends_the_target_to_the_bot_client_s_control_port() {
+    let bot = MockBotClient::start("OK moving to 10.0,20.0");
+
+    modules_pointed_at(
+        pointed_at_player(closed_port(), bot.port),
+        &["call", "mindustry", "move", r#"{"x": 10, "y": 20}"#],
+    )
+    .assert()
+    .success()
+    .stdout("Moving toward (10.0, 20.0): OK moving to 10.0,20.0\n");
+
+    assert_eq!(bot.received(), vec!["MOVE 10.0 20.0"]);
+}
+
+#[test]
+fn test_build_live_sends_the_plan_to_the_bot_client_s_control_port() {
+    let bot = MockBotClient::start("OK build queued");
+
+    modules_pointed_at(
+        pointed_at_player(closed_port(), bot.port),
+        &[
+            "call",
+            "mindustry",
+            "build_live",
+            r#"{"block": "copper-wall", "x": 5, "y": 6}"#,
+        ],
+    )
+    .assert()
+    .success()
+    .stdout("Queued copper-wall at tile (5, 6): OK build queued\n");
+
+    assert_eq!(bot.received(), vec!["BUILD copper-wall 5 6"]);
+}
+
+#[test]
+fn test_player_status_reports_the_bot_client_s_own_reply() {
+    let bot = MockBotClient::start("OK x=10.0 y=20.0 building=false plans=0");
+
+    modules_pointed_at(
+        pointed_at_player(closed_port(), bot.port),
+        &["call", "mindustry", "player_status", "{}"],
+    )
+    .assert()
+    .success()
+    .stdout("OK x=10.0 y=20.0 building=false plans=0\n");
+
+    assert_eq!(bot.received(), vec!["STATUS"]);
+}
+
+#[test]
+fn test_move_passes_on_an_error_the_bot_client_answers_with() {
+    let bot = MockBotClient::start("ERR unknown command FOO");
+
+    modules_pointed_at(
+        pointed_at_player(closed_port(), bot.port),
+        &["call", "mindustry", "move", r#"{"x": 1, "y": 2}"#],
+    )
+    .assert()
+    .code(1)
+    .stdout("move: ERR unknown command FOO\n");
+}
+
+#[test]
+fn test_move_needs_numeric_x_and_y() {
+    modules_pointed_at(
+        pointed_at_player(closed_port(), closed_port()),
+        &["call", "mindustry", "move", r#"{"x": "nope"}"#],
+    )
+    .assert()
+    .code(1)
+    .stdout("move needs numeric `x` and `y` (world position, not a tile)\n");
 }
