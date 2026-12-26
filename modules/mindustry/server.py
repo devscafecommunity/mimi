@@ -111,11 +111,17 @@ def describe(summary):
         lines.append(f"Resources: {held}.")
     if summary["action_failed"]:
         lines.append("The last action given to the mod failed.")
-    spot = summary.get("live_build_spot")
-    if spot:
+    options = summary.get("live_build_options")
+    if options:
+        shown = "; ".join(
+            f"move world ({o['world_x']}, {o['world_y']}) / build_live tile "
+            f"({o['tile_x']}, {o['tile_y']}), {o['tiles_from_player']} tiles from "
+            f"where the player is"
+            for o in options
+        )
         lines.append(
-            f"A free spot near the core for live play: move to world ({spot['world_x']}, "
-            f"{spot['world_y']}), or build_live at tile ({spot['tile_x']}, {spot['tile_y']})."
+            f"Free spots for live play, pick whichever suits what is actually "
+            f"needed right now, not just the first one: {shown}."
         )
     return "\n".join(lines)
 
@@ -124,11 +130,11 @@ def get_state(arguments):
     sock = connect(arguments)
     try:
         state = read_state(sock)
-        live_spot = fetch_live_build_spot(sock, state.get("player", {}))
+        live_options = fetch_live_build_options(sock, state.get("player", {}))
     finally:
         sock.close()
     summary = summarize(state)
-    summary["live_build_spot"] = live_spot
+    summary["live_build_options"] = live_options
     return {
         "content": [{"type": "text", "text": describe(summary)}],
         "structuredContent": {"summary": summary, "full_state": state},
@@ -201,11 +207,11 @@ def tile_to_live(tile):
     }
 
 
-AVOID_PLAYER_RADIUS_TILES = 15
+MAX_LIVE_BUILD_OPTIONS = 3
 
 
-def fetch_live_build_spot(sock, player):
-    """One free tile near the core, ready for live play -- fetched over `sock`
+def fetch_live_build_options(sock, player):
+    """A few free tiles near the core, ready for live play -- fetched over `sock`
     (already connected, mid some other exchange) using a generic, universally
     buildable block as a stand-in just to ask the mod "what's free near the core",
     not a suggestion to build that particular block. Best-effort: folded into
@@ -214,26 +220,29 @@ def fetch_live_build_spot(sock, player):
     instead of nothing at all (decide() picks one tool a turn, with no memory of
     an earlier turn's answer carried into this one).
 
-    Candidates close to the human player's own current tile are skipped: both
-    tend to greedily reach for the same "nearest free tile to the core" spot, so
-    without this she visibly mirrors wherever the player is already building,
-    instead of looking like she is doing her own thing."""
+    Deliberately options, not a single verdict: always handing over "the" answer
+    (the single nearest tile, the same greedy pick a human reaches for too) made
+    her visibly mirror wherever the player was already building, with no decision
+    of her own really being made. Distance to the player is given as information,
+    not used to silently exclude anything here -- the choice of which one (if
+    any) actually fits what is needed right now is left to the model."""
     try:
         sock.sendall(b"GET_BUILD_CANDIDATES;copper-wall\n")
         reply = read_command_reply(sock, "GET_BUILD_CANDIDATES", READ_TIMEOUT)
     except GameUnreachable:
-        return None
+        return []
     candidates = reply.get("data") or []
     player_x, player_y = player.get("x"), player.get("y")
-    if isinstance(player_x, (int, float)) and isinstance(player_y, (int, float)):
-        candidates = [
-            tile
-            for tile in candidates
-            if abs(tile["x"] - player_x) + abs(tile["y"] - player_y) > AVOID_PLAYER_RADIUS_TILES
-        ] or candidates  # every candidate near the player beats none at all
-    if not candidates:
-        return None
-    return tile_to_live(candidates[0])
+    has_player_pos = isinstance(player_x, (int, float)) and isinstance(player_y, (int, float))
+    options = []
+    for tile in candidates[:MAX_LIVE_BUILD_OPTIONS]:
+        option = tile_to_live(tile)
+        if has_player_pos:
+            option["tiles_from_player"] = abs(tile["x"] - player_x) + abs(tile["y"] - player_y)
+        else:
+            option["tiles_from_player"] = None
+        options.append(option)
+    return options
 
 
 def build_candidates(arguments):

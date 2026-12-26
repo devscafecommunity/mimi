@@ -201,7 +201,7 @@ fn test_state_as_json_carries_the_summary_and_the_full_state() {
 }
 
 #[test]
-fn test_state_names_a_free_spot_ready_for_live_play_move_and_build_live() {
+fn test_state_names_a_few_free_spots_ready_for_live_play_move_and_build_live() {
     // Core at (50, 60) (the shared `state()` fixture); one free tile 5 east of it,
     // in the mod's own absolute-tile reply -- distinct from both the gateway's own
     // grid-offset coordinate (20, 15) and the core's own position, so a mix-up
@@ -221,25 +221,27 @@ fn test_state_names_a_free_spot_ready_for_live_play_move_and_build_live() {
     .unwrap();
 
     let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Player is at the core's own position in the shared fixture (tiles_from_player
+    // = |55-50| + |60-60| = 5): given as information, not used to drop the option.
     assert_eq!(
-        document["structured"]["summary"]["live_build_spot"],
-        json!({"tile_x": 55, "tile_y": 60, "world_x": 444.0, "world_y": 484.0})
+        document["structured"]["summary"]["live_build_options"],
+        json!([{"tile_x": 55, "tile_y": 60, "world_x": 444.0, "world_y": 484.0, "tiles_from_player": 5}])
     );
     assert!(
         document["text"]
             .as_str()
             .unwrap()
-            .contains("move to world (444.0, 484.0), or build_live at tile (55, 60)"),
+            .contains("move world (444.0, 484.0) / build_live tile (55, 60), 5 tiles from where the player is"),
         "{}",
         document["text"]
     );
 }
 
 #[test]
-fn test_a_candidate_far_from_the_player_is_preferred_over_a_closer_one_near_them() {
-    // Core at (50, 60); player standing right on top of the closest candidate
-    // (55, 60) -- she should reach past it for the farther one (80, 60), not
-    // visibly build at the exact tile the human is already working at.
+fn test_state_gives_distance_from_the_player_as_information_not_a_verdict() {
+    // Two candidates, one right on the player's own tile -- both come back, with
+    // their own distance, so the model can judge for itself what fits, instead of
+    // one being silently dropped by a hardcoded rule.
     let candidates_reply = json!({
         "cmd": "GET_BUILD_CANDIDATES",
         "block": "copper-wall",
@@ -261,17 +263,21 @@ fn test_a_candidate_far_from_the_player_is_preferred_over_a_closer_one_near_them
     .unwrap();
 
     let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        document["structured"]["summary"]["live_build_spot"]["tile_x"],
-        80
-    );
+    let options = document["structured"]["summary"]["live_build_options"]
+        .as_array()
+        .unwrap();
+    assert_eq!(options.len(), 2, "{options:?}");
+    assert_eq!(options[0]["tile_x"], 55);
+    assert_eq!(options[0]["tiles_from_player"], 0);
+    assert_eq!(options[1]["tile_x"], 80);
+    assert_eq!(options[1]["tiles_from_player"], 25);
 }
 
 #[test]
-fn test_state_has_no_live_build_spot_when_the_mod_does_not_answer_the_query() {
+fn test_state_has_no_live_build_options_when_the_mod_does_not_answer_the_query() {
     // The default `start()` mock does answer with an empty list (fast); this one
     // does not answer at all -- the read_command_reply error path, still folded
-    // into a plain "nothing to suggest" instead of failing `state` itself.
+    // into a plain empty list instead of failing `state` itself.
     let mock = MockMindustry::with_candidates(&state(json!({})), None);
 
     let output = modules(
@@ -283,8 +289,8 @@ fn test_state_has_no_live_build_spot_when_the_mod_does_not_answer_the_query() {
 
     let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        document["structured"]["summary"]["live_build_spot"],
-        json!(null)
+        document["structured"]["summary"]["live_build_options"],
+        json!([])
     );
 }
 
