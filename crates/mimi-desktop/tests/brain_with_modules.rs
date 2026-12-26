@@ -211,7 +211,7 @@ async fn a_turn_may_use_a_module_tool_and_play_a_turn_on_its_own() {
     assert!(
         answer_messages
             .iter()
-            .any(|(_, content)| content.contains("You just started playing Mindustry")),
+            .any(|(_, content)| content.contains("You just started the automatic play loop")),
         "{answer_messages:?}"
     );
 

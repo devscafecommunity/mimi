@@ -152,8 +152,11 @@ impl ModuleTools {
             let host = decision.arguments.get("host").and_then(Value::as_str);
             let port = decision.arguments.get("port").and_then(Value::as_u64);
             return Some(ToolUse {
-                context: "You just started playing Mindustry together, automatically and on \
-                          your own, between messages, until told to stop."
+                context: "You just started the automatic play loop: between messages, on its \
+                          own, it will join the game as a real player (if it has not already) \
+                          and keep playing toward a goal, until told to stop. It has not \
+                          necessarily joined yet at this exact moment -- do not claim you are \
+                          already in the game, only that you just started trying to be."
                     .to_string(),
                 play: Some(PlayControl::Start {
                     host: host.map(str::to_string),

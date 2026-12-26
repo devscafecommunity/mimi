@@ -14,6 +14,11 @@ use crate::ai::{decide, structured_ai_with_fallback, AdapterConfig, AiRequest};
 /// Called for context before deciding, and not offered as a choice: deciding to read
 /// the situation would be circular when the situation is already in hand.
 pub const CONTEXT_TOOL: &str = "state";
+/// Like [`CONTEXT_TOOL`], for a module that can also report whether MiMi is herself
+/// joined into whatever she is playing (the `mindustry` module's `player_status`):
+/// without this, a turn has no way to tell "not joined yet" from "already playing",
+/// and keeps deciding to join over and over, or never joins at all.
+pub const PLAYER_CONTEXT_TOOL: &str = "player_status";
 
 /// Runs one turn of `module` toward `task`, asking `adapters` to decide. Always
 /// returns a line for a person to read, whether it describes success or failure.
@@ -40,9 +45,23 @@ pub async fn play_turn(module: &Module, task: &str, adapters: &[AdapterConfig]) 
         },
         None => None,
     };
+    // Best-effort, unlike CONTEXT_TOOL above: answering nothing useful (not joined
+    // yet, so nothing to report) is itself the information a turn needs, not a
+    // reason to give up on it. Only mentioned at all when this module has the
+    // tool, so modules with nothing to "join" are not bothered with it.
+    let has_player_context_tool = tools.iter().any(|tool| tool.name == PLAYER_CONTEXT_TOOL);
+    let player_context = if has_player_context_tool {
+        session
+            .call(PLAYER_CONTEXT_TOOL, Value::Object(Default::default()))
+            .await
+            .ok()
+            .map(|outcome| outcome.text)
+    } else {
+        None
+    };
     let decidable: Vec<Tool> = tools
         .into_iter()
-        .filter(|tool| tool.name != CONTEXT_TOOL)
+        .filter(|tool| tool.name != CONTEXT_TOOL && tool.name != PLAYER_CONTEXT_TOOL)
         .collect();
 
     let structured = |request: AiRequest, schema: Value| async move {
@@ -50,7 +69,15 @@ pub async fn play_turn(module: &Module, task: &str, adapters: &[AdapterConfig]) 
     };
     let decision = match decide(
         &decidable,
-        &prompt(task, context.as_deref()),
+        &prompt(
+            task,
+            context.as_deref(),
+            has_player_context_tool.then_some(
+                player_context
+                    .as_deref()
+                    .unwrap_or("not joined (nothing answered)"),
+            ),
+        ),
         &[],
         structured,
     )
@@ -72,11 +99,17 @@ pub async fn play_turn(module: &Module, task: &str, adapters: &[AdapterConfig]) 
     }
 }
 
-fn prompt(task: &str, context: Option<&str>) -> String {
-    match context {
-        Some(context) => format!("{task}\n\nThe current situation:\n{context}"),
-        None => task.to_string(),
+fn prompt(task: &str, context: Option<&str>, player_context: Option<&str>) -> String {
+    let mut text = task.to_string();
+    if let Some(context) = context {
+        text.push_str(&format!("\n\nThe current situation:\n{context}"));
     }
+    if let Some(player_context) = player_context {
+        text.push_str(&format!(
+            "\n\nWhether you are yourself joined as a real player right now: {player_context}"
+        ));
+    }
+    text
 }
 
 #[cfg(test)]
@@ -96,10 +129,15 @@ mod tests {
 
     #[test]
     fn test_the_prompt_carries_the_task_and_the_situation_when_there_is_one() {
-        assert_eq!(prompt("do X", None), "do X");
+        assert_eq!(prompt("do X", None, None), "do X");
         assert_eq!(
-            prompt("do X", Some("wave 3")),
+            prompt("do X", Some("wave 3"), None),
             "do X\n\nThe current situation:\nwave 3"
+        );
+        assert_eq!(
+            prompt("do X", Some("wave 3"), Some("not joined")),
+            "do X\n\nThe current situation:\nwave 3\n\n\
+             Whether you are yourself joined as a real player right now: not joined"
         );
     }
 

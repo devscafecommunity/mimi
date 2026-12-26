@@ -1,5 +1,6 @@
 //! `mimi play <module>`, against the stand-in model server and the example module.
 
+mod mock_bot_client;
 mod mock_mindustry;
 mod mock_ollama;
 
@@ -143,16 +144,30 @@ fn test_the_interval_is_waited_between_turns_but_not_after_the_last_one() {
 /// is not itself offered as a choice to the model.
 mod with_a_state_tool {
     use super::*;
+    use mock_bot_client::MockBotClient;
 
-    /// `mimi play ...` against a `mindustry` module pointed at a mock mod.
-    fn play_mindustry(ollama_url: &str, mindustry_port: u16, args: &[&str]) -> Command {
+    /// `mimi play ...` against a `mindustry` module pointed at a mock mod, and
+    /// optionally a mock bot-client control port for `player_status`.
+    fn play_mindustry_with_player(
+        ollama_url: &str,
+        mindustry_port: u16,
+        player_port: Option<u16>,
+        args: &[&str],
+    ) -> Command {
         let root = tempfile::tempdir().unwrap().keep();
         let dir = root.join("mindustry");
         std::fs::create_dir_all(&dir).unwrap();
         let server = shipped().join("mindustry/server.py");
+        let player_lines = match player_port {
+            Some(player_port) => format!(
+                "MINDUSTRY_PLAYER_HOST = '127.0.0.1'\nMINDUSTRY_PLAYER_PORT = '{player_port}'\n"
+            ),
+            None => String::new(),
+        };
         let manifest = format!(
             "description = 'x'\ncommand = ['python3', {:?}]\n[env]\nMINDUSTRY_HOST = '127.0.0.1'\n\
-             MINDUSTRY_PORT = '{mindustry_port}'\nMINDUSTRY_CONNECT_TIMEOUT = '2'\n",
+             MINDUSTRY_PORT = '{mindustry_port}'\nMINDUSTRY_CONNECT_TIMEOUT = '2'\n\
+             MINDUSTRY_READ_TIMEOUT = '1'\n{player_lines}",
             server.to_str().unwrap()
         );
         std::fs::write(dir.join("module.toml"), manifest).unwrap();
@@ -168,6 +183,11 @@ mod with_a_state_tool {
             .arg("play")
             .args(args);
         command
+    }
+
+    /// `mimi play ...` against a `mindustry` module pointed at a mock mod.
+    fn play_mindustry(ollama_url: &str, mindustry_port: u16, args: &[&str]) -> Command {
+        play_mindustry_with_player(ollama_url, mindustry_port, None, args)
     }
 
     fn state() -> serde_json::Value {
@@ -241,6 +261,72 @@ mod with_a_state_tool {
             .join("\n");
         assert!(
             prompt.contains("could not connect to the Mindustry mod"),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn test_player_status_is_read_for_context_and_not_offered_as_a_tool_to_choose() {
+        let mock = mock_mindustry::MockMindustry::start(&state());
+        let bot = MockBotClient::start("OK x=10.0 y=20.0 building=false plans=0");
+        let ollama = MockOllama::start(r#"{"tool": "chat", "arguments": {"text": "olá"}}"#);
+
+        play_mindustry_with_player(
+            &ollama.url,
+            mock.port,
+            Some(bot.port),
+            &["mindustry", "--turns", "1", "--task", "say hello"],
+        )
+        .assert()
+        .success()
+        .stdout("Turn 1: chat\nSent to the game's chat: olá\n");
+
+        let chat = &ollama.chats()[0];
+        let offered = chat["format"]["properties"]["tool"]["enum"]
+            .as_array()
+            .unwrap();
+        let names: Vec<&str> = offered.iter().filter_map(|v| v.as_str()).collect();
+        assert!(!names.contains(&"player_status"), "{names:?}");
+        assert!(
+            names.contains(&"move") && names.contains(&"join_game"),
+            "{names:?}"
+        );
+
+        let prompt = mock_ollama::messages(chat)
+            .into_iter()
+            .map(|(_, content)| content)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            prompt.contains("OK x=10.0 y=20.0 building=false plans=0"),
+            "{prompt}"
+        );
+        assert_eq!(bot.received(), vec!["STATUS"]);
+    }
+
+    #[test]
+    fn test_not_being_joined_yet_is_said_plainly_instead_of_a_connection_error() {
+        let mock = mock_mindustry::MockMindustry::start(&state());
+        let ollama = MockOllama::start(r#"{"tool": "chat", "arguments": {"text": "olá"}}"#);
+
+        play_mindustry_with_player(
+            &ollama.url,
+            mock.port,
+            Some(mock_mindustry::closed_port()),
+            &["mindustry", "--turns", "1", "--task", "say hello"],
+        )
+        .assert()
+        .success();
+
+        let chat = &ollama.chats()[0];
+        let prompt = mock_ollama::messages(chat)
+            .into_iter()
+            .map(|(_, content)| content)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            prompt.contains("joined as a real player right now:")
+                && prompt.contains("could not connect to the bot-client's control port"),
             "{prompt}"
         );
     }

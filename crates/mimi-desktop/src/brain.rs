@@ -60,7 +60,13 @@ pub struct Status {
 /// The goal the "play together" loop is given every turn.
 const PLAY_GOAL: &str = "Keep the core alive and grow the base: build useful blocks \
     near the core, keep an eye on resources and incoming enemies, and talk in the \
-    game's chat sometimes. Decide the single most useful thing to do right now.";
+    game's chat sometimes. If you are not yet joined as a real player (see below), \
+    joining comes first, before anything else -- use `join_game` (harmless and fast \
+    to call again if already joined). Once joined, play through `move` and \
+    `build_live`, which make you actually present and visible in the game, not the \
+    read-only `build`/`build_candidates` tools, which only edit through the gateway \
+    and never make you an in-game player. Decide the single most useful thing to do \
+    right now.";
 
 pub trait Brain: Send + Sync + 'static {
     fn status(&self) -> BoxFuture<'static, Status>;
@@ -210,19 +216,24 @@ impl Mimi {
 }
 
 /// [`PLAY_GOAL`], with a line naming the game's host/port when the conversation gave
-/// them, so the model passes them on every tool call of the turn.
+/// them, so the model passes them on every tool call of the turn (matched to
+/// whichever argument names that tool's own schema uses, e.g. `game_host`/`game_port`
+/// for `join_game` versus `host`/`port` for the gateway's own tools).
 fn play_goal(host: Option<String>, port: Option<u16>) -> String {
     if host.is_none() && port.is_none() {
         return PLAY_GOAL.to_string();
     }
-    let mut named = String::from(" Connect to the game at");
+    let mut named = String::from(" The game to join or already running is at");
     if let Some(host) = &host {
-        named.push_str(&format!(" host {host}"));
+        named.push_str(&format!(" address {host}"));
     }
     if let Some(port) = port {
-        named.push_str(&format!(" port {port}"));
+        named.push_str(&format!(", port {port}"));
     }
-    named.push_str(": pass that host and port as arguments on every tool call this turn.");
+    named.push_str(
+        ": pass this on every tool call this turn, as whichever argument names that \
+         tool's own schema asks for.",
+    );
     format!("{PLAY_GOAL}{named}")
 }
 
