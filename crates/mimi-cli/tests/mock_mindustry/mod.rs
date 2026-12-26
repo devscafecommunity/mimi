@@ -18,9 +18,16 @@ pub struct MockMindustry {
 
 impl MockMindustry {
     /// Streams `state` (one JSON line, repeated every 50ms) to whoever connects.
-    /// `GET_BUILD_CANDIDATES` is not answered.
+    /// `GET_BUILD_CANDIDATES` answers with an empty list, fast -- `state` itself
+    /// asks for one live build spot on every call now, best-effort; without some
+    /// answer here every `state` call would wait out a full read timeout for
+    /// nothing. Use [`with_candidates`](Self::with_candidates) for a scripted,
+    /// non-empty reply.
     pub fn start(state: &serde_json::Value) -> Self {
-        Self::with_candidates(state, None)
+        Self::with_candidates(
+            state,
+            Some(serde_json::json!({"cmd": "GET_BUILD_CANDIDATES", "data": []})),
+        )
     }
 
     /// Like [`start`](Self::start), and answers any line starting with

@@ -201,6 +201,62 @@ fn test_state_as_json_carries_the_summary_and_the_full_state() {
 }
 
 #[test]
+fn test_state_names_a_free_spot_ready_for_live_play_move_and_build_live() {
+    // Core at (50, 60) (the shared `state()` fixture); one free tile 5 east of it,
+    // in the mod's own absolute-tile reply -- distinct from both the gateway's own
+    // grid-offset coordinate (20, 15) and the core's own position, so a mix-up
+    // between the three coordinate spaces cannot pass by coincidence.
+    let candidates_reply = json!({
+        "cmd": "GET_BUILD_CANDIDATES",
+        "block": "copper-wall",
+        "data": [{ "x": 55, "y": 60, "score": 1.0 }],
+    });
+    let mock = MockMindustry::with_candidates(&state(json!({})), Some(candidates_reply));
+
+    let output = modules(
+        mock.port,
+        &["--output", "json", "call", "mindustry", "state"],
+    )
+    .output()
+    .unwrap();
+
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        document["structured"]["summary"]["live_build_spot"],
+        json!({"tile_x": 55, "tile_y": 60, "world_x": 444.0, "world_y": 484.0})
+    );
+    assert!(
+        document["text"]
+            .as_str()
+            .unwrap()
+            .contains("move to world (444.0, 484.0), or build_live at tile (55, 60)"),
+        "{}",
+        document["text"]
+    );
+}
+
+#[test]
+fn test_state_has_no_live_build_spot_when_the_mod_does_not_answer_the_query() {
+    // The default `start()` mock does answer with an empty list (fast); this one
+    // does not answer at all -- the read_command_reply error path, still folded
+    // into a plain "nothing to suggest" instead of failing `state` itself.
+    let mock = MockMindustry::with_candidates(&state(json!({})), None);
+
+    let output = modules(
+        mock.port,
+        &["--output", "json", "call", "mindustry", "state"],
+    )
+    .output()
+    .unwrap();
+
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        document["structured"]["summary"]["live_build_spot"],
+        json!(null)
+    );
+}
+
+#[test]
 fn test_an_action_the_mod_reports_failed_is_said() {
     let mock = MockMindustry::start(&state(json!({ "actionFailed": true })));
 
@@ -293,8 +349,14 @@ fn test_build_candidates_are_given_in_the_coordinates_build_itself_expects() {
 
     let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let candidates = document["structured"]["candidates"].as_array().unwrap();
-    assert_eq!(candidates[0], json!({ "x": 20, "y": 15, "score": 1.0 }));
-    assert_eq!(candidates[1], json!({ "x": 10, "y": 15, "score": 0.5 }));
+    assert_eq!(
+        candidates[0],
+        json!({ "x": 20, "y": 15, "score": 1.0, "tile_x": 55, "tile_y": 60, "world_x": 444.0, "world_y": 484.0 })
+    );
+    assert_eq!(
+        candidates[1],
+        json!({ "x": 10, "y": 15, "score": 0.5, "tile_x": 45, "tile_y": 60, "world_x": 364.0, "world_y": 484.0 })
+    );
     assert_eq!(
         document["text"],
         "2 places to build copper-wall, closest to the core first: (20, 15), (10, 15)"

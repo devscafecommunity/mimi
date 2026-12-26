@@ -68,8 +68,10 @@ const PLAY_GOAL: &str = "Keep the core alive and grow the base: build useful blo
     `join_game` again if asked to. Once joined, play through `move` and \
     `build_live`, which make you actually present and visible in the game, not the \
     read-only `build`/`build_candidates` tools, which only edit through the gateway \
-    and never make you an in-game player. Decide the single most useful thing to do \
-    right now.";
+    and never make you an in-game player. The situation given to you already \
+    names a free spot near the core, with coordinates ready for `move` (its world \
+    x/y) and `build_live` (its tile x/y) directly -- use those numbers as given, \
+    do not guess your own. Decide the single most useful thing to do right now.";
 
 pub trait Brain: Send + Sync + 'static {
     fn status(&self) -> BoxFuture<'static, Status>;

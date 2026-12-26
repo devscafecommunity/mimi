@@ -21,6 +21,10 @@ CONNECT_TIMEOUT = float(os.environ.get("MINDUSTRY_CONNECT_TIMEOUT", "5"))
 READ_TIMEOUT = float(os.environ.get("MINDUSTRY_READ_TIMEOUT", "5"))
 # Game ticks per second (Mindustry runs at 60), used to turn waveTime into seconds.
 TICKS_PER_SECOND = 60
+# Mindustry's tile size in world units (pixels), for converting an absolute tile
+# position into the world coordinates `move` needs -- the tile's own centre, not
+# its corner.
+WORLD_TILE_SIZE = 8
 
 PROTOCOL_VERSIONS = ["2026-07-28"]
 
@@ -107,6 +111,12 @@ def describe(summary):
         lines.append(f"Resources: {held}.")
     if summary["action_failed"]:
         lines.append("The last action given to the mod failed.")
+    spot = summary.get("live_build_spot")
+    if spot:
+        lines.append(
+            f"A free spot near the core for live play: move to world ({spot['world_x']}, "
+            f"{spot['world_y']}), or build_live at tile ({spot['tile_x']}, {spot['tile_y']})."
+        )
     return "\n".join(lines)
 
 
@@ -114,9 +124,11 @@ def get_state(arguments):
     sock = connect(arguments)
     try:
         state = read_state(sock)
+        live_spot = fetch_live_build_spot(sock)
     finally:
         sock.close()
     summary = summarize(state)
+    summary["live_build_spot"] = live_spot
     return {
         "content": [{"type": "text", "text": describe(summary)}],
         "structuredContent": {"summary": summary, "full_state": state},
@@ -176,6 +188,39 @@ def read_command_reply(sock, cmd_name, timeout):
     raise GameUnreachable(f"the mod did not answer {cmd_name} within {timeout}s")
 
 
+def tile_to_live(tile):
+    """An absolute-tile candidate from the mod's own reply, converted into what live
+    play (`move`/`build_live`, a separate real network player, not the gateway) needs
+    directly: the tile itself, and the world position at its centre."""
+    tile_x, tile_y = tile["x"], tile["y"]
+    return {
+        "tile_x": tile_x,
+        "tile_y": tile_y,
+        "world_x": tile_x * WORLD_TILE_SIZE + WORLD_TILE_SIZE / 2,
+        "world_y": tile_y * WORLD_TILE_SIZE + WORLD_TILE_SIZE / 2,
+    }
+
+
+def fetch_live_build_spot(sock):
+    """One free tile near the core, ready for live play -- fetched over `sock`
+    (already connected, mid some other exchange) using a generic, universally
+    buildable block as a stand-in just to ask the mod "what's free near the core",
+    not a suggestion to build that particular block. Best-effort: folded into
+    `state`'s own context every turn, so a turn that never explicitly asks for
+    build_candidates still has somewhere concrete to move/build_live toward,
+    instead of nothing at all (decide() picks one tool a turn, with no memory of
+    an earlier turn's answer carried into this one)."""
+    try:
+        sock.sendall(b"GET_BUILD_CANDIDATES;copper-wall\n")
+        reply = read_command_reply(sock, "GET_BUILD_CANDIDATES", READ_TIMEOUT)
+    except GameUnreachable:
+        return None
+    candidates = reply.get("data") or []
+    if not candidates:
+        return None
+    return tile_to_live(candidates[0])
+
+
 def build_candidates(arguments):
     block = str(arguments.get("block", "")).strip()
     if not block:
@@ -197,6 +242,7 @@ def build_candidates(arguments):
             "x": tile["x"] - core.get("x", 0) + GRID_OFFSET,
             "y": tile["y"] - core.get("y", 0) + GRID_OFFSET,
             "score": tile.get("score", 0),
+            **tile_to_live(tile),
         }
         for tile in reply.get("data", [])
     ]
