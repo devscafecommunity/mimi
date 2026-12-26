@@ -25,3 +25,8 @@ MINDUSTRY_PLAYER_PORT = "6568"
 # address, not the gateway's.
 MINDUSTRY_GAME_HOST = "127.0.0.1"
 MINDUSTRY_GAME_PORT = "6567"
+
+# Where join_game compiles/caches/logs the bot-client and tracks which
+# (game_host, game_port) targets it already has a process running for,
+# so it is never launched twice for the same one.
+MINDUSTRY_BOT_CACHE = "~/.cache/mimi-mindustry-bot"

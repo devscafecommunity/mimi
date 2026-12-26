@@ -167,8 +167,9 @@ mod with_a_state_tool {
         let manifest = format!(
             "description = 'x'\ncommand = ['python3', {:?}]\n[env]\nMINDUSTRY_HOST = '127.0.0.1'\n\
              MINDUSTRY_PORT = '{mindustry_port}'\nMINDUSTRY_CONNECT_TIMEOUT = '2'\n\
-             MINDUSTRY_READ_TIMEOUT = '1'\n{player_lines}",
-            server.to_str().unwrap()
+             MINDUSTRY_READ_TIMEOUT = '1'\nMINDUSTRY_BOT_CACHE = {:?}\n{player_lines}",
+            server.to_str().unwrap(),
+            root.join("bot-cache").to_str().unwrap()
         );
         std::fs::write(dir.join("module.toml"), manifest).unwrap();
 

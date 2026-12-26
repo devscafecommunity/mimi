@@ -50,8 +50,10 @@ fn pointed_at_host_and_player(host: &str, port: u16, player_port: Option<u16>) -
          MINDUSTRY_PORT = '{port}'\n\
          MINDUSTRY_CONNECT_TIMEOUT = '2'\n\
          MINDUSTRY_READ_TIMEOUT = '1'\n\
+         MINDUSTRY_BOT_CACHE = {:?}\n\
          {player_lines}",
-        server.to_str().unwrap()
+        server.to_str().unwrap(),
+        root.join("bot-cache").to_str().unwrap()
     );
     std::fs::write(dir.join("module.toml"), manifest).unwrap();
     root
@@ -599,4 +601,48 @@ fn test_join_game_fails_without_a_java_or_game_jar_to_launch_with() {
     .assert()
     .code(1)
     .stdout("game_jar '/no/such/path.jar' does not exist\n");
+}
+
+#[test]
+fn test_join_game_refuses_the_gateway_s_own_port_as_the_game_port() {
+    let gateway_port = closed_port();
+
+    modules_pointed_at(
+        pointed_at_player(gateway_port, closed_port()),
+        &[
+            "call",
+            "mindustry",
+            "join_game",
+            &format!(r#"{{"game_port": {gateway_port}}}"#),
+        ],
+    )
+    .assert()
+    .code(1)
+    .stdout(predicate::str::contains(
+        "looks like the gateway's own port (MINDUSTRY_PORT)",
+    ));
+}
+
+#[test]
+fn test_join_game_does_not_launch_a_second_process_for_the_same_target() {
+    // A real PID this very test process owns, so os.kill(pid, 0) finds it alive
+    // without needing to actually spawn anything -- the exact signal a bot-client
+    // stuck mid-handshake (no control port yet, but still a live process) gives.
+    let my_pid = std::process::id();
+
+    let root = pointed_at_player(closed_port(), closed_port());
+    let bot_cache = root.join("bot-cache");
+    // The manifest always sets MINDUSTRY_BOT_CACHE to <root>/bot-cache; this test
+    // reaches into it directly to plant a PID file ahead of the call, the same
+    // shape join_game itself writes after a real launch.
+    let pids_dir = bot_cache.join("pids");
+    std::fs::create_dir_all(&pids_dir).unwrap();
+    std::fs::write(pids_dir.join("127.0.0.1_6567.pid"), my_pid.to_string()).unwrap();
+
+    modules_pointed_at(root, &["call", "mindustry", "join_game", "{}"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Already trying to join 127.0.0.1:6567",
+        ));
 }

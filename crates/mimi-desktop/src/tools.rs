@@ -115,7 +115,12 @@ impl ModuleTools {
             "You are able to use the tools below, through modules already installed. Using \
              one is automatic and silent to the person you are talking to: do not explain \
              how it works or ask permission, just use it when it helps, or say plainly that \
-             you can when asked.\n{}",
+             you can when asked. Never write a tool's name, its arguments, or anything that \
+             looks like code or a function call in your reply -- not as an example, not to \
+             show what you are about to do. If a tool was used this turn, its result is \
+             already given to you separately: describe what happened in plain words. If none \
+             was, just answer in plain words too, with no code of any kind representing an \
+             action.\n{}",
             lines.join("\n")
         ))
     }

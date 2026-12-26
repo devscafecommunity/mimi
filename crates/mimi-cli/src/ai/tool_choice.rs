@@ -17,7 +17,10 @@ pub struct Decision {
 
 const SYSTEM_CONTEXT: &str = "You are choosing one tool to call for MiMi. Answer only the \
 document asked for: the name of the tool and the arguments it needs, following the \
-arguments' schema.";
+arguments' schema. `arguments` must be the actual values for this call (e.g. \
+{\"host\": \"localhost\", \"port\": 9000}), never the schema itself (never answer \
+something shaped like {\"properties\": ..., \"type\": \"object\"} -- that describes \
+the shape of a valid answer, it is not one).";
 
 /// The schema the model's answer must follow: `tool` is one of the tools offered, and
 /// `arguments` is left open because each tool has its own.
@@ -105,9 +108,24 @@ where
     }
     Ok(Decision {
         tool,
-        arguments,
+        arguments: sane_arguments(arguments),
         reason,
     })
+}
+
+/// A smaller model sometimes echoes the schema it was shown back as if it were the
+/// answer (`{"properties": {...}, "type": "object"}`), instead of real values for
+/// those properties (`{"host": "localhost", "port": 9000}`) -- no real tool call ever
+/// has literal keys named `properties`/`type` at its own top level, so this is an
+/// unambiguous tell, treated as no arguments at all rather than passed through as if
+/// they were real ones.
+fn sane_arguments(arguments: Value) -> Value {
+    match &arguments {
+        Value::Object(map) if map.contains_key("properties") && map.contains_key("type") => {
+            json!({})
+        },
+        _ => arguments,
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +230,41 @@ mod tests {
         let decision = decide(&tools(), "x", &[], structured).await.unwrap();
 
         assert_eq!(decision.arguments, json!({}));
+    }
+
+    #[tokio::test]
+    async fn the_model_echoing_the_schema_as_its_answer_is_treated_as_no_arguments() {
+        let structured = |_: AiRequest, _: Value| {
+            std::future::ready(Ok(json!({
+                "tool": "echo",
+                "arguments": {
+                    "properties": { "text": {} },
+                    "type": "object",
+                },
+            })))
+        };
+
+        let decision = decide(&tools(), "x", &[], structured).await.unwrap();
+
+        assert_eq!(decision.arguments, json!({}));
+    }
+
+    #[test]
+    fn test_sane_arguments_only_replaces_an_actual_schema_echo() {
+        assert_eq!(
+            sane_arguments(json!({ "properties": {}, "type": "object" })),
+            json!({})
+        );
+        // Real arguments that happen to be named "type" or "properties" (unlikely,
+        // but not impossible) are left alone unless BOTH tells are present.
+        assert_eq!(
+            sane_arguments(json!({ "host": "localhost", "port": 9000 })),
+            json!({ "host": "localhost", "port": 9000 })
+        );
+        assert_eq!(
+            sane_arguments(json!({ "type": "fire" })),
+            json!({ "type": "fire" })
+        );
     }
 
     #[tokio::test]

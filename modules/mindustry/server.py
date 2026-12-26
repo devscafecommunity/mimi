@@ -261,7 +261,7 @@ GAME_PORT = int(os.environ.get("MINDUSTRY_GAME_PORT", "6567"))
 GAME_JAR = os.environ.get("MINDUSTRY_GAME_JAR", "")
 
 BOT_CLIENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_client")
-BOT_CLIENT_CACHE = os.path.expanduser("~/.cache/mimi-mindustry-bot")
+BOT_CLIENT_CACHE = os.environ.get("MINDUSTRY_BOT_CACHE", os.path.expanduser("~/.cache/mimi-mindustry-bot"))
 JOIN_TIMEOUT = float(os.environ.get("MINDUSTRY_JOIN_TIMEOUT", "15"))
 
 # Common install paths for a game jar with the classes bot_client/BotClient.java
@@ -377,6 +377,39 @@ def control_port_status(host, port):
         sock.close()
 
 
+def pid_file(game_host, game_port):
+    safe = f"{game_host}_{game_port}".replace("/", "_").replace(":", "_")
+    return os.path.join(BOT_CLIENT_CACHE, "pids", f"{safe}.pid")
+
+
+def already_launched(game_host, game_port):
+    """True if a bot-client for this exact (game_host, game_port) is still alive,
+    whether or not it has joined yet -- control_port_status alone cannot tell this:
+    its control port only comes up *after* a successful join, so a client stuck
+    mid-handshake (a bad target that never completes one, for instance) looks
+    exactly like "nothing running" by that signal alone, and gets relaunched on
+    every single call forever otherwise -- a real pile-up of java processes, not a
+    hypothetical one, that has crashed this very machine once already."""
+    path = pid_file(game_host, game_port)
+    try:
+        with open(path) as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def record_launch(game_host, game_port, pid):
+    path = pid_file(game_host, game_port)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(str(pid))
+
+
 def join_game(arguments):
     try:
         game_host = str(arguments.get("game_host") or GAME_HOST)
@@ -386,6 +419,21 @@ def join_game(arguments):
     control_host = str(arguments.get("player_host") or PLAYER_HOST)
     control_port = int(arguments.get("player_port") or (game_port + 1))
 
+    # The single most common mistake: giving the gateway's own port (MINDUSTRY_PORT,
+    # the mod's private JSON socket) as if it were the game's real multiplayer port.
+    # Connecting there is not refused by the OS (the gateway accepts the TCP
+    # connection, it just never speaks the real game protocol back), so without this
+    # check the join silently hangs instead of failing -- the exact shape of the
+    # pile-up `already_launched` now also guards against.
+    gateway_port = PORT
+    if game_port == gateway_port and not arguments.get("game_jar"):
+        return failure(
+            f"game_port {game_port} looks like the gateway's own port (MINDUSTRY_PORT), "
+            "not the game's real multiplayer port -- they are two different things. "
+            "The real one is usually different (6567 by default); pass it as `game_port` "
+            "if you know it, or leave `game_port` out to use the default."
+        )
+
     already = control_port_status(control_host, control_port)
     if already is not None:
         return {
@@ -393,6 +441,17 @@ def join_game(arguments):
                 {
                     "type": "text",
                     "text": f"Already running on the control port {control_port}: {already}",
+                }
+            ],
+            "structuredContent": {"control_port": control_port},
+        }
+    if already_launched(game_host, game_port):
+        return {
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"Already trying to join {game_host}:{game_port}; "
+                    "check again with player_status in a moment.",
                 }
             ],
             "structuredContent": {"control_port": control_port},
@@ -407,13 +466,14 @@ def join_game(arguments):
     os.makedirs(BOT_CLIENT_CACHE, exist_ok=True)
     log_path = os.path.join(BOT_CLIENT_CACHE, "bot-client.log")
     with open(log_path, "ab") as log:
-        subprocess.Popen(
+        process = subprocess.Popen(
             ["java", "-cp", f"{classes_dir}:{game_jar}", "mimi.BotClient", game_host, str(game_port)],
             stdout=log,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
+    record_launch(game_host, game_port, process.pid)
 
     deadline = time.time() + JOIN_TIMEOUT
     status = None
