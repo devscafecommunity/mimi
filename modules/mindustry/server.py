@@ -124,7 +124,7 @@ def get_state(arguments):
     sock = connect(arguments)
     try:
         state = read_state(sock)
-        live_spot = fetch_live_build_spot(sock)
+        live_spot = fetch_live_build_spot(sock, state.get("player", {}))
     finally:
         sock.close()
     summary = summarize(state)
@@ -201,7 +201,10 @@ def tile_to_live(tile):
     }
 
 
-def fetch_live_build_spot(sock):
+AVOID_PLAYER_RADIUS_TILES = 15
+
+
+def fetch_live_build_spot(sock, player):
     """One free tile near the core, ready for live play -- fetched over `sock`
     (already connected, mid some other exchange) using a generic, universally
     buildable block as a stand-in just to ask the mod "what's free near the core",
@@ -209,13 +212,25 @@ def fetch_live_build_spot(sock):
     `state`'s own context every turn, so a turn that never explicitly asks for
     build_candidates still has somewhere concrete to move/build_live toward,
     instead of nothing at all (decide() picks one tool a turn, with no memory of
-    an earlier turn's answer carried into this one)."""
+    an earlier turn's answer carried into this one).
+
+    Candidates close to the human player's own current tile are skipped: both
+    tend to greedily reach for the same "nearest free tile to the core" spot, so
+    without this she visibly mirrors wherever the player is already building,
+    instead of looking like she is doing her own thing."""
     try:
         sock.sendall(b"GET_BUILD_CANDIDATES;copper-wall\n")
         reply = read_command_reply(sock, "GET_BUILD_CANDIDATES", READ_TIMEOUT)
     except GameUnreachable:
         return None
     candidates = reply.get("data") or []
+    player_x, player_y = player.get("x"), player.get("y")
+    if isinstance(player_x, (int, float)) and isinstance(player_y, (int, float)):
+        candidates = [
+            tile
+            for tile in candidates
+            if abs(tile["x"] - player_x) + abs(tile["y"] - player_y) > AVOID_PLAYER_RADIUS_TILES
+        ] or candidates  # every candidate near the player beats none at all
     if not candidates:
         return None
     return tile_to_live(candidates[0])

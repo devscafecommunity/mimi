@@ -236,6 +236,38 @@ fn test_state_names_a_free_spot_ready_for_live_play_move_and_build_live() {
 }
 
 #[test]
+fn test_a_candidate_far_from_the_player_is_preferred_over_a_closer_one_near_them() {
+    // Core at (50, 60); player standing right on top of the closest candidate
+    // (55, 60) -- she should reach past it for the farther one (80, 60), not
+    // visibly build at the exact tile the human is already working at.
+    let candidates_reply = json!({
+        "cmd": "GET_BUILD_CANDIDATES",
+        "block": "copper-wall",
+        "data": [
+            { "x": 55, "y": 60, "score": 1.0 },
+            { "x": 80, "y": 60, "score": 0.2 },
+        ],
+    });
+    let mock = MockMindustry::with_candidates(
+        &state(json!({ "player": { "x": 55, "y": 60, "alive": true, "hp": 1.0 } })),
+        Some(candidates_reply),
+    );
+
+    let output = modules(
+        mock.port,
+        &["--output", "json", "call", "mindustry", "state"],
+    )
+    .output()
+    .unwrap();
+
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        document["structured"]["summary"]["live_build_spot"]["tile_x"],
+        80
+    );
+}
+
+#[test]
 fn test_state_has_no_live_build_spot_when_the_mod_does_not_answer_the_query() {
     // The default `start()` mock does answer with an empty list (fast); this one
     // does not answer at all -- the read_command_reply error path, still folded
