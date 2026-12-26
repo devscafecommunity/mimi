@@ -377,20 +377,20 @@ def control_port_status(host, port):
         sock.close()
 
 
-def pid_file(game_host, game_port):
-    safe = f"{game_host}_{game_port}".replace("/", "_").replace(":", "_")
+def pid_file(control_host, control_port):
+    safe = f"{control_host}_{control_port}".replace("/", "_").replace(":", "_")
     return os.path.join(BOT_CLIENT_CACHE, "pids", f"{safe}.pid")
 
 
-def already_launched(game_host, game_port):
-    """True if a bot-client for this exact (game_host, game_port) is still alive,
+def already_launched(control_host, control_port):
+    """True if a bot-client aimed at this exact control address is still alive,
     whether or not it has joined yet -- control_port_status alone cannot tell this:
     its control port only comes up *after* a successful join, so a client stuck
     mid-handshake (a bad target that never completes one, for instance) looks
     exactly like "nothing running" by that signal alone, and gets relaunched on
     every single call forever otherwise -- a real pile-up of java processes, not a
     hypothetical one, that has crashed this very machine once already."""
-    path = pid_file(game_host, game_port)
+    path = pid_file(control_host, control_port)
     try:
         with open(path) as f:
             pid = int(f.read().strip())
@@ -403,8 +403,16 @@ def already_launched(game_host, game_port):
     return True
 
 
-def record_launch(game_host, game_port, pid):
-    path = pid_file(game_host, game_port)
+def was_connected_before(control_host, control_port):
+    """True if a bot-client was ever launched for this control address, whether or
+    not it is still alive -- the difference between "lost the connection" (it was
+    running, it is not anymore) and plain "not joined yet" (never even tried),
+    which otherwise look identical from a single refused connection alone."""
+    return os.path.exists(pid_file(control_host, control_port))
+
+
+def record_launch(control_host, control_port, pid):
+    path = pid_file(control_host, control_port)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         f.write(str(pid))
@@ -417,7 +425,10 @@ def join_game(arguments):
     except (TypeError, ValueError):
         return failure("join_game needs an integer `game_port`")
     control_host = str(arguments.get("player_host") or PLAYER_HOST)
-    control_port = int(arguments.get("player_port") or (game_port + 1))
+    # Same source of truth move/build_live/player_status use (PLAYER_PORT),
+    # not an ad hoc game_port+1 of its own -- the two used to disagree whenever
+    # MINDUSTRY_PLAYER_PORT was set to anything other than the default.
+    control_port = int(arguments.get("player_port") or PLAYER_PORT)
 
     # The single most common mistake: giving the gateway's own port (MINDUSTRY_PORT,
     # the mod's private JSON socket) as if it were the game's real multiplayer port.
@@ -445,7 +456,7 @@ def join_game(arguments):
             ],
             "structuredContent": {"control_port": control_port},
         }
-    if already_launched(game_host, game_port):
+    if already_launched(control_host, control_port):
         return {
             "content": [
                 {
@@ -473,7 +484,7 @@ def join_game(arguments):
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
-    record_launch(game_host, game_port, process.pid)
+    record_launch(control_host, control_port, process.pid)
 
     deadline = time.time() + JOIN_TIMEOUT
     status = None
@@ -574,9 +585,43 @@ def build_live(arguments):
 
 
 def player_status(arguments):
-    sock = player_connect(arguments)
+    control_host = str(arguments.get("player_host") or PLAYER_HOST)
+    control_port = int(arguments.get("player_port") or PLAYER_PORT)
+    try:
+        sock = player_connect(arguments)
+    except GameUnreachable:
+        if not was_connected_before(control_host, control_port):
+            return {
+                "content": [{"type": "text", "text": "Not joined yet (nothing to connect to)."}],
+                "structuredContent": {"connected": False, "was_connected_before": False},
+            }
+        if already_launched(control_host, control_port):
+            # The process is alive, it just has not opened its control port yet
+            # (a brief window right after join_game launches it) -- not a loss.
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Still starting up; check again with player_status in a moment.",
+                    }
+                ],
+                "structuredContent": {"connected": False, "was_connected_before": True},
+            }
+        return {
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Lost the connection (the bot-client is not running anymore, "
+                    "most likely kicked or the server closed) -- waiting; only "
+                    "join_game again if asked to.",
+                }
+            ],
+            "structuredContent": {"connected": False, "was_connected_before": True},
+        }
     try:
         reply = player_command(sock, "STATUS")
+    except GameUnreachable as error:
+        return failure(str(error))
     finally:
         sock.close()
     return {"content": [{"type": "text", "text": reply}]}

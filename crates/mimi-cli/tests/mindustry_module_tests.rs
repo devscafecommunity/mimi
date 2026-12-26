@@ -630,14 +630,19 @@ fn test_join_game_does_not_launch_a_second_process_for_the_same_target() {
     // stuck mid-handshake (no control port yet, but still a live process) gives.
     let my_pid = std::process::id();
 
-    let root = pointed_at_player(closed_port(), closed_port());
+    let player_port = closed_port();
+    let root = pointed_at_player(closed_port(), player_port);
     let bot_cache = root.join("bot-cache");
     // The manifest always sets MINDUSTRY_BOT_CACHE to <root>/bot-cache; this test
     // reaches into it directly to plant a PID file ahead of the call, the same
     // shape join_game itself writes after a real launch.
     let pids_dir = bot_cache.join("pids");
     std::fs::create_dir_all(&pids_dir).unwrap();
-    std::fs::write(pids_dir.join("127.0.0.1_6567.pid"), my_pid.to_string()).unwrap();
+    std::fs::write(
+        pids_dir.join(format!("127.0.0.1_{player_port}.pid")),
+        my_pid.to_string(),
+    )
+    .unwrap();
 
     modules_pointed_at(root, &["call", "mindustry", "join_game", "{}"])
         .assert()
@@ -645,4 +650,53 @@ fn test_join_game_does_not_launch_a_second_process_for_the_same_target() {
         .stdout(predicate::str::contains(
             "Already trying to join 127.0.0.1:6567",
         ));
+}
+
+#[test]
+fn test_player_status_says_not_joined_yet_when_nothing_was_ever_launched() {
+    modules_pointed_at(
+        pointed_at_player(closed_port(), closed_port()),
+        &["call", "mindustry", "player_status", "{}"],
+    )
+    .assert()
+    .success()
+    .stdout("Not joined yet (nothing to connect to).\n");
+}
+
+#[test]
+fn test_player_status_says_still_starting_up_when_the_process_is_alive_but_not_answering_yet() {
+    let my_pid = std::process::id();
+    let player_port = closed_port();
+    let root = pointed_at_player(closed_port(), player_port);
+    let pids_dir = root.join("bot-cache").join("pids");
+    std::fs::create_dir_all(&pids_dir).unwrap();
+    std::fs::write(
+        pids_dir.join(format!("127.0.0.1_{player_port}.pid")),
+        my_pid.to_string(),
+    )
+    .unwrap();
+
+    modules_pointed_at(root, &["call", "mindustry", "player_status", "{}"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Still starting up"));
+}
+
+#[test]
+fn test_player_status_says_connection_was_lost_when_the_recorded_process_has_died() {
+    // A PID essentially guaranteed not to be any live process right now.
+    let player_port = closed_port();
+    let root = pointed_at_player(closed_port(), player_port);
+    let pids_dir = root.join("bot-cache").join("pids");
+    std::fs::create_dir_all(&pids_dir).unwrap();
+    std::fs::write(
+        pids_dir.join(format!("127.0.0.1_{player_port}.pid")),
+        "999999",
+    )
+    .unwrap();
+
+    modules_pointed_at(root, &["call", "mindustry", "player_status", "{}"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Lost the connection"));
 }

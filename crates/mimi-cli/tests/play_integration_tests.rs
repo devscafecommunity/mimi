@@ -327,7 +327,7 @@ mod with_a_state_tool {
             .join("\n");
         assert!(
             prompt.contains("joined as a real player right now:")
-                && prompt.contains("could not connect to the bot-client's control port"),
+                && prompt.contains("Not joined yet (nothing to connect to)."),
             "{prompt}"
         );
     }

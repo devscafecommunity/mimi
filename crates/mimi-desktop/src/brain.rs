@@ -62,7 +62,10 @@ const PLAY_GOAL: &str = "Keep the core alive and grow the base: build useful blo
     near the core, keep an eye on resources and incoming enemies, and talk in the \
     game's chat sometimes. If you are not yet joined as a real player (see below), \
     joining comes first, before anything else -- use `join_game` (harmless and fast \
-    to call again if already joined). Once joined, play through `move` and \
+    to call again if already joined). If you had joined before and lost the \
+    connection (player_status says so plainly, kicked or the server closed), do not \
+    try to rejoin on your own every turn -- just say so plainly and wait; only use \
+    `join_game` again if asked to. Once joined, play through `move` and \
     `build_live`, which make you actually present and visible in the game, not the \
     read-only `build`/`build_candidates` tools, which only edit through the gateway \
     and never make you an in-game player. Decide the single most useful thing to do \
